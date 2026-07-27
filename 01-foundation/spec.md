@@ -214,7 +214,7 @@ above `MONEY_MAX` in JavaScript; `Money` then becomes a branded `bigint`, a one-
 because no caller does raw arithmetic on it.
 
 ```ts
-export type IdPrefix = 'wal' | 'txn' | 'acc' | 'fs' | 'mer' | 'dsp' | 'hld' | 'sag' | 'req' | 'evt';
+export type IdPrefix = 'wal' | 'txn' | 'acc' | 'fs' | 'mer' | 'dsp' | 'hld' | 'sag' | 'req' | 'evt' | 'hw';
 export function newId<P extends IdPrefix>(prefix: P): `${P}_${string}`;
 export function isId<P extends IdPrefix>(prefix: P, v: unknown): v is `${P}_${string}`;
 
@@ -511,7 +511,7 @@ outcomes to whatever route it wraps.
 | Key not 1–255 printable ASCII | `400` | `idempotency_key_invalid` — extends M3's table; DynamoDB partition keys cap at 2048 bytes and an unbounded header is an availability hole |
 | Key exists; `bodyHash`, `method`, `path` or `principalId` differs | `422` | `idempotency_key_reused_with_different_body` — the system does not guess which payload was meant |
 | Key exists, `status = processing` | `409` | `request_still_processing`, `Retry-After: 1` |
-| Key exists, `status = completed` | stored `statusCode` (always `200` here) | — stored body replayed verbatim plus `Idempotent-Replay: true` |
+| Key exists, `status = completed` | stored `statusCode` — `200`, or `202` on hot-account routes (12) | — stored body replayed verbatim plus `Idempotent-Replay: true` |
 | Serialization retries exhausted | `503` | `write_conflict`, `Retry-After: 1`; key released so the same key retries cleanly |
 
 ### 5.3 preHandler order — a contract, not a convention
@@ -539,6 +539,11 @@ withTransaction(fn, opts):
       try:
           await client.query(opts?.isolation === 'serializable'
                              ? 'BEGIN ISOLATION LEVEL SERIALIZABLE' : 'BEGIN')
+          await client.query(`SELECT set_config('wallet.correlation_id',$1,true),
+                                     set_config('wallet.request_id',$2,true),
+                                     set_config('wallet.principal_id',$3,true)`, ctx…)
+                                               # SET LOCAL context for 13's audit triggers;
+                                               # dies with the transaction, costs one round trip
           result = await runWithTxDepth(1, () => fn(brandedTx(client, attempt)))
           committing = true
           await client.query('COMMIT')
@@ -801,8 +806,10 @@ services:
     volumes: ["pgdata:/var/lib/postgresql/data"]
     healthcheck: { test: ["CMD-SHELL", "pg_isready -U wallet -d wallet"], interval: 2s, retries: 30 }
   localstack:
-    image: localstack/localstack:3
-    environment: { SERVICES: "dynamodb,sqs,sns,events,s3", DEBUG: "0" }
+    # 4.14: last token-free tag; >=4.0 required — ReturnValuesOnConditionCheckFailure
+    # (M3's claim mechanism, §6.2) silently no-ops on 3.x. CalVer tags need an auth token.
+    image: localstack/localstack:4.14
+    environment: { SERVICES: "dynamodb,sqs,sns,events,s3,kms", DEBUG: "0" }   # kms per manifest §9.4
     ports: ["127.0.0.1:54567:4566"]
     volumes: ["localstack:/var/lib/localstack"]
     healthcheck:
@@ -939,8 +946,11 @@ retention. `publisher-concurrent.test.ts` *(int)*: 200 enqueued events and **`Pr
 three concurrent `publisherTick()` calls** — no `event_id` claimed by two ticks in the same round,
 and the union of published IDs is the full 200. `at-least-once.test.ts` *(int)*: a publisher that
 publishes then throws before marking redelivers a byte-identical `event_id` on the next tick.
-`partial-batch.test.ts` *(int)*: a `PutEvents` response with one failed entry marks the nine
-successes and leaves the failure unpublished.
+`partial-batch.test.ts` — **unit test, stubbed `EventPublisher`**: a `PutEvents` response with
+one failed entry marks the nine successes and leaves the failure unpublished. Not *(int)*:
+LocalStack does not emulate per-entry PutEvents failures (returns `FailedEntryCount: 0`) nor
+enforce the 10-entry limit, so batching and partial-failure handling are proven against a
+stubbed response, and the chunking rule gets its own unit test.
 
 **`@app/idempotency`** — `m3-protocol.test.ts` *(int)*: requirements-§M3's four rows, one test
 each — missing header `400`; different body `422`; `processing` `409`; completed replays the
@@ -975,9 +985,10 @@ bus once and does not throw the second time. `healthz.test.ts` *(int)*: `200` ag
 ## 10. Definition of done
 
 1. `npm run infra:up && npm run infra:bootstrap && npm run db:migrate && npm test` succeeds from a
-   clean checkout with nothing on the host but Node ≥ 22.6 and Docker.
+   clean checkout with nothing on the host but Node ≥ 24.12 and Docker.
 2. Seven `packages/*` and two `services/*` exist, each exporting exactly §4's surface. No build
-   step: Node runs `.ts` directly under `--experimental-strip-types`, and `tsc --noEmit` is clean
+   step: Node runs `.ts` directly — type stripping is default since 22.18 and stable in 24.12,
+   so no flag appears in any script — and `tsc --noEmit` is clean
    under `strict`, `erasableSyntaxOnly`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`
    and `allowImportingTsExtensions`.
 3. `Money` is the only money representation in the repo; no float arithmetic on an amount
