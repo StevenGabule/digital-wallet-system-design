@@ -1027,3 +1027,174 @@ bus once and does not throw the second time. `healthz.test.ts` *(int)*: `200` ag
    `services/api`. 01 ships neither. If 13 wants the `withTransaction` variant, that changes a
    signature twelve splits already import, so it should be decided before 02 is built rather than
    after.
+
+---
+
+## 12. Amendment appendix — review round 1 (2026-07-27)
+
+**This appendix is authoritative: where it conflicts with §1–§11 above, the appendix wins.**
+It integrates the Opus plan review (`reviews/iteration-1-opus.md`) and closes the manifest §9
+obligations (R7–R12) that §1–§11, written before manifest §9 existed, never absorbed.
+`claude-integration-notes.md` records the reasoning per item.
+
+### 12.1 Manifest §9 obligations now owned by 01
+
+- **`users` (R7).** `infra/migrations/0002_users.sql`: `users (id TEXT PK — 'usr_'-prefixed,
+  handle TEXT UNIQUE, phone_e164 TEXT UNIQUE, created_at TIMESTAMPTZ NOT NULL DEFAULT now())`
+  with CHECKs on id/handle/phone shape. 02 reads it via its `WalletDirectory` port; 03 keys
+  KYC tables to `users.id`. `IdPrefix` gains `'usr'`.
+- **Roles and grants (R11).** `infra/migrations/0003_roles_grants.sql` creates NOLOGIN roles
+  `app_rw`, `read_side_ro`, `notifier_rw`, `wallet_audit_reader`, `wallet_ops`,
+  `wallet_recon` (idempotent `DO $$ … duplicate_object $$` guards) and baseline grants;
+  later splits grant their own tables in their own migrations. 13 verifies.
+- **`@app/clock` (R9).** New package: `interface Clock { now(): Date; nowMs(): number }`,
+  `class SystemClock`, `const systemClock`, `class TestClock` (`advance`, `set`). §4.1's
+  Clock lines and §4.7's TestClock line are superseded — core no longer exports a clock;
+  test-support re-exports `TestClock` from `@app/clock` for convenience.
+- **`redis()` (R10).** Added to `@app/config`'s factories: memoized `redis(): RedisClient`
+  built from `REDIS_URL` (its own switch — Redis is not AWS and does not consult
+  `AWS_ENDPOINT_URL`). 01 does not *use* it; 06 does, in group A.
+- **Scope registry (R12).** `@app/auth` exports `SCOPES` (const object) and
+  `type Scope = keyof typeof SCOPES`, seeded with §4.4's five plus 06/10's known additions:
+  `risk:read`, `risk:write`, `recon:read`, `recon:write`. `requireScopes` takes `Scope`,
+  not `string`. Adding a scope = editing this one registry; 13's coverage check reads it.
+- **Token issuance (R8), recorded delta.** `signToken`/`verifyToken` in `@app/auth` are the
+  system's only issuer — owned by 01, minimally, per R8. No `POST /v1/sessions` ships in 01:
+  there is no credential store until 03, and an endpoint minting tokens for whoever asks is
+  auth theater. 03's plan decides the login flow on top of the existing primitive.
+
+### 12.2 TxInDoubt carrier (S3)
+
+`@app/idempotency` additionally exports
+`setIdempotencyDisposition(req: FastifyRequest, d: 'retain' | 'release'): void`.
+The shared error handler (`@app/http`) calls it with `'retain'` when
+`err instanceof TxInDoubt`, before serializing. General release rule, binding on every
+split's routes: **store** 2xx and deterministic 4xx (except 409/429); **release** 429, 409,
+and 5xx — except `TxInDoubt`, which is never released.
+
+### 12.3 Metrics, minimally (S4)
+
+`@app/core` exports a `metrics` module: named counters/gauges
+(`counter(name).inc(n?)`, `gauge(name).set(v)`) held in-process and emitted as one
+structured log line every 30 s and at shutdown. No prom-client, no `/metrics` route — 13
+owns any scrape surface. Named series 01 must emit: `db_pool_wait_ms`, `db_pool_waiting`,
+`idempotency_complete_failed`, `outbox_poison_total`, `outbox_lag`. **`outbox_lag` is the
+age in ms of the oldest unpublished event** (`min(created_at) WHERE published_at IS NULL`),
+sampled every 10th publisher tick — not a per-tick `count(*)`.
+
+### 12.4 DoD 1 corrected (S5)
+
+The clean-checkout sequence is
+`npm install && npm run infra:up && npm run infra:bootstrap && npm run db:migrate && npm test`.
+`infra:up` copies `.env.example` → `.env` when `.env` is absent. Every script that boots a
+process runs Node with `--env-file=.env`. `.env` stays gitignored. `.env.example` ships
+working local values for all required vars, including a ≥ 32-char dev
+`AUTH_JWT_SECRET`.
+
+### 12.5 §6.6 check, scoped so it can pass (S6)
+
+The grep test scans only `*.ts` under `packages/*/src/**` and `services/*/src/**`, excluding
+`packages/config/src/env.ts`. It assembles its needle strings from fragments
+(`'NODE' + '_ENV'`) so it never matches itself. ESLint `process.env` ban carries overrides:
+`**/*.test.ts`, `**/test/**`, `infra/**`, `vitest.config.ts`.
+
+### 12.6 `event_seq` on the wire (S7, manifest §9.4)
+
+`outbox_events.seq` is selected in the claim `RETURNING`, carried as
+`DomainEvent.eventSeq: number`, and published in the EventBridge `Detail` as `eventSeq`.
+Semantics, normative for every consumer: **insertion-ordered with gaps; NOT monotonic in
+delivery order** (a long transaction's rows publish after later-committed rows). It is valid
+as a **per-aggregate** version only because the producing transaction holds the aggregate's
+row lock across `enqueueEvent` — 02's fixed-order `FOR UPDATE` provides that; any producer
+that doesn't hold the lock cannot claim per-aggregate ordering. `created_at` is transaction
+start (`now()` = `transaction_timestamp()`), not commit time.
+
+### 12.7 Replay fidelity (S8)
+
+Replay sets `Content-Type: application/json` explicitly (Fastify would otherwise send a
+stored string as `text/plain`); `m3-protocol.test.ts` asserts it. `onSend` completion guards:
+non-string payloads (stream/Buffer) are not stored — skipped and counted in
+`idempotency_complete_failed`; a > 64 KB body takes the same path **by design** (response
+sent, key left `processing`, metric). Route authors on keyed routes must never
+`reply.hijack()` or write `reply.raw`.
+
+### 12.8 Request decoration typing (S9)
+
+Module augmentations, part of the public surface:
+`principal: Principal | null` (§4.4 supersedes `principal?: Principal`) and
+`idempotency: IdempotencyContext | null` where
+`IdempotencyContext = { pk: string; requestId: string; disposition?: 'retain' | 'release' }`.
+Both decorated `null` per Fastify v5; `requireAuth` narrows.
+
+### 12.9 `@app/http` (S10)
+
+New package owning `buildServer(opts?: { routes?: FastifyPluginAsync }): FastifyInstance`,
+`requestContextPlugin`, the §5.1 error handler, and `/healthz`. `services/api` becomes
+`initConfig → buildServer(routes).listen(PORT)`. `useTestServer` calls the same
+`buildServer` — tests assert against the production envelope by construction. Package count:
+**nine** `packages/*`, two `services/*` (supersedes DoD 2's "seven").
+
+### 12.10 Context propagation mechanism (S11)
+
+`requestContextPlugin` uses `AsyncLocalStorage.enterWith(ctx)` inside a **non-async**
+`onRequest` hook (an async hook's `run()` scope dies with the hook). New integration
+assertion: `currentContext()` is populated in the handler, inside `withTransaction`'s
+callback, and in `onSend`.
+
+### 12.11 Migration runner fixes (S12)
+
+Advisory lock is two-arg: `pg_advisory_lock(4919170001, hashtext(current_schema))` — schema
+runs don't contend globally. The migration connection runs `SET statement_timeout = 0`.
+`/healthz` uses a per-query 1 s timeout, not the pool default. `.gitattributes` pins
+`*.sql text eol=lf` (checksums are over bytes). `SET search_path TO <schema>, public`.
+
+### 12.12 `canonicalJson` edge rules (S13)
+
+`bodyHash(undefined) === bodyHash(null)` (absent body ≡ null body). `undefined` in arrays
+serializes as `null` (JSON semantics). `toJSON` honored before key sorting (Dates become ISO
+strings). `-0` normalizes to `0`. `BigInt`, `Map`, `Set`, functions, symbols throw. Sort
+comparison is by UTF-16 code unit including non-BMP keys (test case required).
+
+### 12.13 5xx messages never reach the wire (S14)
+
+`toErrorBody` emits a fixed generic message for any error with `httpStatus >= 500`,
+regardless of class — `TxRolledBack`/`TxInDoubt` causes carry pg constraint names. The real
+message goes to the log only. Companion contract: an `AppError` message is client-visible by
+definition; never construct one from a driver error string.
+
+### 12.14 Test mechanisms pinned (S16)
+
+Outbox reclaim/at-least-once suites run with `OUTBOX_CLAIM_TIMEOUT_MS=100` via
+`resetConfig`, which **also disposes memoized AWS clients and the Redis client** (else a
+table/endpoint change doesn't take). `store-unavailable.test.ts` points `IDEMPOTENCY_TABLE`
+at a nonexistent table. §5.2 gains a row: DynamoDB unavailable at claim → `503`
+`idempotency_store_unavailable`, `Retry-After: 1`, handler never runs.
+
+### 12.15 Money semantics pinned (S18)
+
+`percentOfBps` **truncates toward zero** (not floor — they differ for negatives, and refund
+fee legs are negative; negative-amount test required). `allocate(a, weights)`: requires
+`a ≥ 0`, weights nonnegative safe integers with at least one positive, else `MoneyError`;
+largest-remainder method with **earliest-index tie-break**; result always sums exactly to
+`a`.
+
+### 12.16 Ingress hardening (S19)
+
+`verifyToken` validates `sub` against `^[a-z]{2,3}_[0-9a-z]{16}$` (a `#` in a forged sub
+would collide the idempotency `pk` namespace). `initConfig` rejects `AUTH_JWT_SECRET`
+shorter than 32 chars. Inbound `X-Correlation-Id` must match `^[A-Za-z0-9_.:-]{1,64}$` or a
+fresh ID is minted instead. `outbox_events.correlation_id` gains `CHECK (length(…) <= 64)`.
+
+### 12.17 Research corrections promoted to amendments (S20)
+
+Binding, superseding §4.2/§6.1/§6.4 inline text: `statement_timeout` and
+`idle_in_transaction_session_timeout` are **Pool config options** (pg ≥ 8.20), not
+`connect`-event `SET`s; test-schema `search_path` is passed via the **config-object
+`options`** field, never the URL form.
+
+### 12.18 DoD updated
+
+DoD 1 per §12.4. DoD 2: **nine** packages, two services. DoD 8: metrics per §12.3. DoD 12
+is discharged by a concrete fixture test that imports the five primitives and registers a
+route through `buildServer`. The M3 50× requirement is both an in-test loop and 50
+consecutive suite invocations (`npm run test:m3`) at the final audit.
