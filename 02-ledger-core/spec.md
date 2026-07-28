@@ -1392,3 +1392,124 @@ three-leg fee posting) over a random account set, execute, then assert:
    §6.7 says no, deliberately: four legs always, no special case. Worth one explicit
    confirmation from 05's author that the extra `released`/`settled` pair is not confusing in
    their reconciliation view before it is set in 14.6B rows.
+
+---
+
+## 12. Amendment appendix — reconciliation against shipped 01 (2026-07-29)
+
+**This appendix is authoritative: where it conflicts with §1–§11 above, the appendix wins.**
+
+§1–§11 were written before 01 was built. 01 is now complete and pushed (10 stages, 47 test
+files, 452 tests, all twelve DoD items evidenced — see `01-foundation/sections/`). This
+appendix reconciles 02's assumptions against what 01 actually shipped. Six corrections and one
+open question. Nothing here changes 02's design; it changes what 02 may assume.
+
+### 12.1 The import block in §4.1 is wrong — 01 ships five packages, not one
+
+§4.1 (and §2's out-of-scope table, and §4's preamble) says every 01 primitive is imported from
+`@app/core`. Only `Money` is. Corrected:
+
+```ts
+import { Money } from '@app/core';                  // value + type
+import { type Tx, withTransaction } from '@app/db';
+import { enqueueEvent } from '@app/outbox';
+import type { Principal } from '@app/auth';
+import { requireAuth, requireScopes } from '@app/auth';
+import { idempotent } from '@app/idempotency';
+import { buildServer } from '@app/http';
+```
+
+`@app/core` holds `Money`, ids, errors, `RequestContext`, logger, metrics, canonical JSON.
+The nine 01 packages are `core`, `clock`, `config`, `db`, `outbox`, `auth`, `http`,
+`idempotency`, `test-support`. Full surface: `01-foundation/implementation/usage.md`.
+
+Supersedes: §2's out-of-scope row ("Imported from `@app/core`"), §4's preamble, §4.1's block.
+
+### 12.2 `NotInSerializableTransactionError` is not implementable as specified — cross-split ask to 01
+
+§4.3 requires `postEntries` to assert it is inside
+`withTransaction(…, { isolation: 'serializable' })` and throw otherwise. **01's `Tx` does not
+carry its isolation level** — it exposes exactly `{ [TxBrand], attempt, query }`
+(`packages/db/src/with-transaction.ts:23`). `withTransaction` knows the isolation (it chooses
+between `BEGIN` and `BEGIN ISOLATION LEVEL SERIALIZABLE`) but does not surface it.
+
+Two ways to close this; the plan must pick one:
+
+1. **Preferred — a cross-split ask to 01:** add `readonly isolation: 'serializable' | 'read
+   committed'` to `Tx`. A few lines in `makeTx`, no behavior change, and the assertion becomes
+   a free field read. 01 is closed but not frozen; this is the kind of narrow, additive change
+   its `Tx` was shaped for.
+2. **Fallback, if 01 stays untouched:** `postEntries` issues `SHOW transaction_isolation` as
+   its first statement. Correct, but a round trip on every posting on the hottest path in the
+   system — and easy to "optimize away" later by someone who does not know it is load-bearing.
+
+This is the one item that blocks writing §4.3's code, so it is settled in the plan's interview,
+not during implementation.
+
+### 12.3 `enqueueEvent` requires an ambient `RequestContext`
+
+01's `enqueueEvent` reads the correlation id from the ambient context and throws
+`ValidationError('enqueueEvent requires an ambient RequestContext')` when there is none
+(`packages/outbox/src/enqueue.ts`). The `outbox_events.correlation_id` column is `NOT NULL`
+with `CHECK (length(correlation_id) BETWEEN 1 AND 64)`.
+
+Under an HTTP request this is free — `@app/http`'s `requestContextPlugin` establishes it. **Any
+02 path that posts outside a request must wrap itself in `runWithContext` from `@app/core`**:
+the hold-expiry sweeper (§6.7), any saga step 05 drives, and every test that calls
+`postEntries` directly. §7 does not mention this; it is a hard runtime failure, not a warning.
+
+### 12.4 `aggregateId` is capped at 64 characters
+
+`outbox_events` has `CHECK (length(aggregate_id) BETWEEN 1 AND 64)`. §7 uses `refId` as the
+`aggregateId` of `ledger.posted`, so 02's `ref_*` minting must stay inside 64 characters —
+including whatever 05 derives from its saga step ids. 01's own ids are 20 characters
+(`ref_` + 16 Crockford base32), leaving ample room, but a caller-minted `refId` is caller-shaped
+and this is the constraint it must respect.
+
+Event `type` values in §7 all satisfy 01's `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$` — verified,
+no change needed.
+
+### 12.5 `Money` does not enforce positivity — §4.3's `InvalidAmountError` is 02's own duty
+
+§4.2 says `Leg.amountCents` is "always positive; direction carries the sign". 01's `Money` is a
+branded integer cents type spanning `MONEY_MIN` (−$10B) to `MONEY_MAX` (+$10B) — negatives are
+legal, because refund fee legs need them (§12.15 of 01's spec). `Money.parse` gives 02 the
+"integral and in range" half of §4.3's rule for free; **the `> 0` half is 02's validation and
+must be tested as 02's**, not assumed from the type.
+
+### 12.6 Open question 1 is closed — 01 owns the minimal `users` table
+
+§11's first open question ("who owns `users` — 01 or 03?") is settled, in favour of §11's own
+proposal. 01 shipped `infra/migrations/0002_users.sql`:
+
+```sql
+users (id TEXT PK, handle TEXT UNIQUE, phone_e164 TEXT UNIQUE, created_at TIMESTAMPTZ NOT NULL)
+```
+
+with CHECKs on all three shapes. 01's spec §12.1 states it explicitly: "02 reads it via its
+`WalletDirectory` port; 03 keys KYC tables to `users.id`."
+
+Consequence for §4.6: the `wallet_directory` view can be written against a table that already
+exists. **`users.id` is constrained to `^usr_[0-9abcdefghjkmnpqrstvwxyz]{16}$`** (Crockford
+base32, no i/l/o/u), so `accounts.owner_id` for a `user_wallet` must be a `usr_` id from
+`@app/core`'s `newId('usr')` — not a free-form string.
+
+§11 questions 2 (`getBalanceTx`) and 3 (`settleHold` short-circuit) remain open and are
+interview material for the plan.
+
+### 12.7 Open — `MONEY_MAX` vs unbounded singleton balances
+
+Not a correction; a tension to settle in the plan. `Money.parse` throws `MoneyError` above
+`MONEY_MAX` ($10,000,000,000.00). Per-leg amounts will never approach it. But
+`accounts.balance_cents` is a running total, and the singleton accounts —
+`funding_clearing`, `payout_clearing`, `fee_revenue` — accumulate across every user and never
+net to zero. `fee_revenue` in particular only grows.
+
+So `getAccount()` returning `balanceCents: Money` is fine for a `user_wallet` and is a latent
+throw for a singleton, at a volume that is entirely plausible rather than absurd. Options:
+raise `MONEY_MAX`; type singleton balances as `bigint` and keep `Money` for user-facing
+amounts; or return a distinct type from `getAccount` for non-user kinds. The DB column is
+`bigint` and unaffected either way — this is purely about what the TypeScript surface promises.
+
+Naming it here so the plan decides deliberately rather than discovering it when `fee_revenue`
+crosses the line in a load test.
