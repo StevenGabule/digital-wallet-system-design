@@ -137,6 +137,75 @@ Why this is load-bearing: a stale memo makes later overrides *silently not take*
 
 Placement: implement the mechanism in `@app/config` (it owns the memo caches) and export it; re-export it from `@app/test-support` with the spec §4.7 signature — test-support is the sanctioned import surface for tests (lint-fenced to `*.test.ts` and `infra/`), and it grows alongside each section.
 
+## AS BUILT (post-implementation)
+
+`npm run verify` green; **194 unit tests** repo-wide, 56 of them in this package. No Docker.
+
+### Files
+
+```
+packages/config/src/env.ts     the only process.env reader; Config, validation, secret refs
+packages/config/src/store.ts   memoized Config + generation-guarded init
+packages/config/src/aws.ts     awsClientDefaults, clientConfig, the six factories, disposal
+packages/config/src/index.ts   public surface (§4.2 + redis + resetConfig/disposeConfig)
+packages/config/test/env.test.ts          26 tests
+packages/config/test/aws-clients.test.ts  30 tests
+packages/test-support/src/index.ts        re-exports resetConfig, disposeConfig
+```
+
+Dependencies added to `@app/config`: the seven AWS SDK v3 clients, `@aws-sdk/types`,
+`redis@^4`, and `@app/core` (the plan's `clock → core → config` chain).
+
+### Correctness fixes found by review
+
+Full detail in `01-foundation/implementation/code_review/section-03-{review,interview}.md`.
+Both mechanisms this section exists to deliver were unguarded:
+
+1. **`resetConfig` could silently lose to an in-flight `initConfig`.** `clearConfig()`
+   cleared the pending promise but could not cancel the running `buildConfig`, whose `.then`
+   still installed its result. A reset overlapping an init resolved with the *new* Config
+   while `getConfig()` returned the *old* one forever — precisely the §12.14 silent-non-take,
+   inside the mechanism written to prevent it. Fixed with a generation counter.
+2. **Disposal was not atomic.** One throwing `destroy()` aborted the loop before
+   `awsClients.clear()`, leaving the process uninitialized *and* holding memoized dead
+   clients built against the previous endpoint. Registries are now emptied first and each
+   teardown isolated.
+
+Also: the `clientConfig` conditional spread keyed on `endpoint && credentials`, which failed
+**open** to real AWS if they ever disagreed; `forcePathStyle` re-read the config
+independently of the value the S3 client was built with; the inner `DynamoDBClient` was
+never disposed; `quit()` on teardown could hang a `beforeEach`; an explicitly-empty variable
+silently fell through to its default (a live hazard for section-04's per-worker
+`IDEMPOTENCY_TABLE` suffix).
+
+The three most important new regression tests were **mutation-checked** — each was run
+against the unfixed code and confirmed to fail.
+
+### Decisions / deviations
+
+| Decision | Rationale |
+|---|---|
+| `initConfig`'s public signature is exactly `(source?: NodeJS.ProcessEnv)`. The secret-resolver injection lives on the internal `buildConfig` / `store.initConfig`, which unit tests import by relative path. | A public hook for substituting the JWT-secret resolver does not belong on the surface of the package that owns secret loading. Keeps §4.2 byte-for-byte. |
+| No generic `*_SECRET` suffix scan. `AUTH_JWT_SECRET` is resolved by name; `resolveSecretValue` is the named extension point. | A scan would be dead code: nothing but `Config.auth.jwtSecret` consumes a resolved secret, so any other `*_SECRET` value would have nowhere to go. The plan's comment was corrected to match. |
+| `ConfigError extends AppError` (`config_invalid`, 500) rather than `Error`. | One error hierarchy. The plan's own package chain is `clock → core → config`. |
+| An explicitly-empty variable is an error — except `AWS_ENDPOINT_URL`, where empty means "unset ⇒ real AWS". | Silently defaulting an empty `IDEMPOTENCY_TABLE` would collapse section-04's per-worker isolation with no error to show for it. |
+| Integer bounds are per-variable: min `0` by default, min `1` only where a zero is meaningless. | `DB_TX_MAX_RETRIES=0` ("no serialization retries") is a legitimate setting section 05 may want. |
+| Extra exports beyond §4.2: `clientConfig`, `ClientConfig`, `s3ClientConfig`, `disposeConfig`, `ConfigError`, `isSecretRef`, `parseSecretRef`, `SecretResolver`. `secretsManagerConfig` and `buildConfig` are exported from `env.ts` but **not** from the package index. | `clientConfig`/`s3ClientConfig` let tests assert what the factories actually consume; `secretsManagerConfig` makes the chicken-and-egg constraint directly assertable without a network call. |
+
+### Contracts for later sections
+
+- **Section 04:** `useTestDynamoTable` re-points `IDEMPOTENCY_TABLE` through `resetConfig`,
+  which is now safe against both concurrency and a throwing teardown. An empty table name is
+  a boot error, not a silent fall-back to the shared table.
+- **Section 04's `secret-refs.test.ts`:** the production path is
+  `resolveFromSecretsManager` → `secretsManagerConfig(region, endpoint)`. The unit half here
+  pins both branches of that config; the integration half is 04's.
+- **Sections 06 / 09:** `resetConfig(env)` (also re-exported from `@app/test-support`) is
+  safe in a `beforeEach`; every AWS client and the redis client are disposed.
+- **Section 08:** `disposeConfig()` is the service shutdown path.
+- **Section 10's §6.6 grep:** the only `process.env` read is `realEnv()` in
+  `packages/config/src/env.ts`; `realEnv` is deliberately not re-exported from the index.
+
 ## 8. Done criteria (gate)
 
 1. `env.test.ts` and `aws-clients.test.ts` green, including the secret-length rejection and the `resetConfig` disposal case. Unit only — no Docker required.

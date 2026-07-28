@@ -1,0 +1,261 @@
+/**
+ * THE ONLY FILE IN THE REPO PERMITTED TO TOUCH `process.env`.
+ *
+ * ESLint enforces that (§6.6 fence 1) and a source-tree grep test in section 10 backstops
+ * it. Everything else in the system reads `getConfig()`.
+ */
+import { GetSecretValueCommand, SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
+import type { AwsCredentialIdentity } from '@aws-sdk/types';
+import { AppError } from '@app/core';
+
+export interface Config {
+  readonly databaseUrl: string;
+  readonly db: {
+    readonly poolMax: number;
+    readonly idleTimeoutMs: number;
+    readonly statementTimeoutMs: number;
+    readonly idleInTxTimeoutMs: number;
+    readonly txMaxRetries: number;
+    readonly txRetryBaseMs: number;
+    readonly txRetryCapMs: number;
+  };
+  readonly aws: { readonly region: string; readonly endpointUrl: string | undefined };
+  readonly idempotency: { readonly tableName: string };
+  readonly outbox: {
+    readonly busName: string;
+    readonly pollIntervalMs: number;
+    readonly batchSize: number;
+    readonly claimTimeoutMs: number;
+    readonly maxAttempts: number;
+    readonly retentionDays: number;
+  };
+  readonly auth: {
+    readonly jwtSecret: string;
+    readonly issuer: string;
+    readonly clockSkewSec: number;
+  };
+  readonly log: { readonly level: 'debug' | 'info' | 'warn' | 'error'; readonly service: string };
+  readonly http: { readonly port: number; readonly bodyLimitBytes: number };
+  readonly redisUrl: string; // declared here, client built by 12
+  readonly openSearchUrl: string; // declared here, client built by 09
+}
+
+/**
+ * Fixed defaults with no env var, per §4.2. Deliberately not knobs: an env var for the
+ * idempotency TTL "invites re-litigating it", and the same reasoning applies here.
+ */
+const DB_IDLE_TIMEOUT_MS = 10_000;
+const AUTH_CLOCK_SKEW_SEC = 30; // spec §4.4
+const HTTP_BODY_LIMIT_BYTES = 1_048_576;
+
+const MIN_JWT_SECRET_LENGTH = 32; // §12.16
+const SECRET_REF_SCHEME = 'secretsmanager://';
+const LOG_LEVELS = ['debug', 'info', 'warn', 'error'] as const;
+
+/**
+ * Part of the AppError family so the system has one error hierarchy. A boot failure never
+ * reaches the wire, but §12.13 would give it the generic message if it somehow did.
+ */
+export class ConfigError extends AppError {
+  constructor(message: string, cause?: unknown) {
+    super({
+      code: 'config_invalid',
+      httpStatus: 500,
+      message,
+      ...(cause !== undefined ? { cause } : {}),
+    });
+  }
+}
+
+export function isSecretRef(v: string): boolean {
+  return parseSecretRef(v) !== undefined;
+}
+
+/** Returns the secret name, or undefined when the value is a literal. */
+export function parseSecretRef(v: string): string | undefined {
+  if (!v.startsWith(SECRET_REF_SCHEME)) return undefined;
+  const name = v.slice(SECRET_REF_SCHEME.length);
+  return name.length > 0 ? name : undefined;
+}
+
+export type SecretResolver = (name: string) => Promise<string>;
+
+export interface BuildOptions {
+  /** Injected by the unit tests only; not part of the package's public surface. */
+  resolveSecret?: SecretResolver;
+}
+
+/**
+ * An explicitly-empty variable is an error, never a silent fall-through to the default.
+ * Section-04's `useTestDynamoTable` builds `IDEMPOTENCY_TABLE` from a per-worker suffix; if
+ * that computation ever yields '', silently converging every worker on the shared table
+ * would destroy the isolation the mechanism exists for, with no error to show for it.
+ */
+function str(env: NodeJS.ProcessEnv, key: string, fallback?: string): string {
+  const raw = env[key];
+  if (raw === undefined) {
+    if (fallback !== undefined) return fallback;
+    throw new ConfigError(`${key} is required but was not set`);
+  }
+  if (raw === '') throw new ConfigError(`${key} is set but empty`);
+  return raw;
+}
+
+function int(env: NodeJS.ProcessEnv, key: string, fallback: number, min = 0, max = 2_147_483_647): number {
+  const raw = env[key];
+  if (raw === undefined) return fallback;
+  if (raw === '') throw new ConfigError(`${key} is set but empty`);
+  // Number() would accept '0x14', '1e3' and ' 20 '. An env var holding a count is decimal.
+  if (!/^-?\d+$/.test(raw)) throw new ConfigError(`${key} must be a decimal integer, got "${raw}"`);
+  const n = Number(raw);
+  if (n < min || n > max) {
+    throw new ConfigError(`${key} must be between ${min} and ${max}, got ${n}`);
+  }
+  return n;
+}
+
+function logLevel(env: NodeJS.ProcessEnv): Config['log']['level'] {
+  const raw = env.LOG_LEVEL;
+  if (raw === undefined) return 'info';
+  const found = LOG_LEVELS.find((l) => l === raw);
+  if (found === undefined) {
+    throw new ConfigError(`LOG_LEVEL must be one of ${LOG_LEVELS.join(', ')}, got "${raw}"`);
+  }
+  return found;
+}
+
+/**
+ * Chicken-and-egg: secret resolution runs *during* initConfig, before the frozen Config
+ * exists, so this must be derived from the already-parsed values and must NOT call
+ * getConfig() — that would throw on every cloud boot. Exported so the two branches are
+ * directly assertable; it is the same shape as `awsClientDefaults()` by construction.
+ */
+export function secretsManagerConfig(
+  region: string,
+  endpoint: string | undefined,
+): { region: string } & Partial<{ endpoint: string; credentials: AwsCredentialIdentity }> {
+  return {
+    region,
+    ...(endpoint !== undefined
+      ? { endpoint, credentials: { accessKeyId: 'test', secretAccessKey: 'test' } }
+      : {}),
+  };
+}
+
+async function resolveFromSecretsManager(
+  name: string,
+  region: string,
+  endpoint: string | undefined,
+): Promise<string> {
+  const client = new SecretsManagerClient(secretsManagerConfig(region, endpoint));
+  try {
+    const out = await client.send(new GetSecretValueCommand({ SecretId: name }));
+    if (out.SecretString === undefined) {
+      throw new ConfigError(`secret "${name}" has no SecretString`);
+    }
+    return out.SecretString;
+  } finally {
+    client.destroy();
+  }
+}
+
+/**
+ * `AUTH_JWT_SECRET` — today the system's only `*_SECRET` variable — may hold either a
+ * literal or a `secretsmanager://<name>` reference. The Compose stack has no Secrets
+ * Manager, so local values are literals; naming the reference form now makes the future
+ * compliance move a value change rather than a code change. A second `*_SECRET` variable
+ * would reuse `resolveSecretValue` here; there is deliberately no generic suffix scan,
+ * because nothing but `Config.auth.jwtSecret` would consume the result.
+ */
+async function resolveSecretValue(
+  raw: string,
+  region: string,
+  endpoint: string | undefined,
+  resolver: SecretResolver | undefined,
+): Promise<string> {
+  const ref = parseSecretRef(raw);
+  if (ref === undefined) return raw;
+  const resolve = resolver ?? ((n: string) => resolveFromSecretsManager(n, region, endpoint));
+  return resolve(ref);
+}
+
+function deepFreeze<T>(o: T): T {
+  for (const v of Object.values(o as Record<string, unknown>)) {
+    // The isFrozen guard makes the helper safe on cyclic input, not just on the Config
+    // literal it is called with today.
+    if (typeof v === 'object' && v !== null && !Object.isFrozen(v)) deepFreeze(v);
+  }
+  return Object.freeze(o);
+}
+
+export async function buildConfig(
+  source: NodeJS.ProcessEnv,
+  options: BuildOptions = {},
+): Promise<Config> {
+  const region = str(source, 'AWS_REGION', 'us-east-1');
+  // The one variable whose absence is meaningful rather than an error: unset ⇒ real AWS.
+  const endpointUrl = source.AWS_ENDPOINT_URL === '' ? undefined : source.AWS_ENDPOINT_URL;
+  const rawSecret = str(source, 'AUTH_JWT_SECRET');
+
+  // Every cheap synchronous check completes BEFORE the one potentially-networked step, so
+  // a boot missing DATABASE_URL fails on DATABASE_URL rather than after a Secrets Manager
+  // round trip.
+  const draft = {
+    databaseUrl: str(source, 'DATABASE_URL'),
+    db: {
+      poolMax: int(source, 'DB_POOL_MAX', 20, 1),
+      idleTimeoutMs: DB_IDLE_TIMEOUT_MS,
+      statementTimeoutMs: int(source, 'DB_STATEMENT_TIMEOUT_MS', 5_000),
+      idleInTxTimeoutMs: int(source, 'DB_IDLE_IN_TX_TIMEOUT_MS', 10_000),
+      txMaxRetries: int(source, 'DB_TX_MAX_RETRIES', 5),
+      txRetryBaseMs: int(source, 'DB_TX_RETRY_BASE_MS', 20),
+      txRetryCapMs: int(source, 'DB_TX_RETRY_CAP_MS', 500),
+    },
+    aws: { region, endpointUrl },
+    idempotency: { tableName: str(source, 'IDEMPOTENCY_TABLE', 'IdempotencyKeys') },
+    outbox: {
+      busName: str(source, 'EVENT_BUS_NAME', 'wallet-events'),
+      pollIntervalMs: int(source, 'OUTBOX_POLL_INTERVAL_MS', 200),
+      batchSize: int(source, 'OUTBOX_BATCH_SIZE', 100, 1),
+      claimTimeoutMs: int(source, 'OUTBOX_CLAIM_TIMEOUT_MS', 30_000, 1),
+      maxAttempts: int(source, 'OUTBOX_MAX_ATTEMPTS', 10, 1),
+      retentionDays: int(source, 'OUTBOX_RETENTION_DAYS', 7, 1),
+    },
+    log: { level: logLevel(source), service: str(source, 'SERVICE_NAME', processName()) },
+    http: {
+      port: int(source, 'PORT', 3000, 1, 65_535),
+      bodyLimitBytes: HTTP_BODY_LIMIT_BYTES,
+    },
+    redisUrl: str(source, 'REDIS_URL', 'redis://127.0.0.1:56380'),
+    openSearchUrl: str(source, 'OPENSEARCH_URL', 'http://127.0.0.1:59201'),
+  };
+
+  const jwtSecret = await resolveSecretValue(rawSecret, region, endpointUrl, options.resolveSecret);
+  // §12.16: the floor applies to the RESOLVED value, not to the reference string.
+  if (jwtSecret.length < MIN_JWT_SECRET_LENGTH) {
+    throw new ConfigError(
+      `AUTH_JWT_SECRET must be at least ${MIN_JWT_SECRET_LENGTH} characters, got ${jwtSecret.length}`,
+    );
+  }
+
+  return deepFreeze({
+    ...draft,
+    auth: {
+      jwtSecret,
+      issuer: str(source, 'AUTH_ISSUER', 'wallet-local'),
+      clockSkewSec: AUTH_CLOCK_SKEW_SEC,
+    },
+  });
+}
+
+function processName(): string {
+  const entry = process.argv[1];
+  if (entry === undefined) return 'wallet';
+  const base = entry.split('/').pop() ?? 'wallet';
+  return base.replace(/\.[cm]?[jt]s$/, '') || 'wallet';
+}
+
+/** The single read of the real environment. Not re-exported from the package index. */
+export function realEnv(): NodeJS.ProcessEnv {
+  return process.env;
+}

@@ -2,5 +2,19 @@
   "name": "@app/config",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts" }
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@app/core": "*",
+    "@aws-sdk/client-dynamodb": "^3.907.0",
+    "@aws-sdk/client-eventbridge": "^3.907.0",
+    "@aws-sdk/client-s3": "^3.907.0",
+    "@aws-sdk/client-secrets-manager": "^3.907.0",
+    "@aws-sdk/client-sns": "^3.907.0",
+    "@aws-sdk/client-sqs": "^3.907.0",
+    "@aws-sdk/lib-dynamodb": "^3.907.0",
+    "@aws-sdk/types": "^3.900.0",
+    "redis": "^4.7.1"
+  }
 }
