@@ -24,11 +24,24 @@ export interface Tx {
   readonly [TxBrand]: true;
   /** 1-based; `fn` may run more than once. */
   readonly attempt: number;
+  /**
+   * The isolation this transaction actually opened at.
+   *
+   * Added for split 02 (its spec §12.2): `postEntries` must refuse to run outside
+   * SERIALIZABLE, because a ledger posting that silently ran at READ COMMITTED is the exact
+   * bug that split exists to prevent. Without this field the only way to check is
+   * `SHOW transaction_isolation` — a round trip on the hottest path in the system, and one
+   * that reads like removable overhead to whoever profiles it later.
+   */
+  readonly isolation: IsolationLevel;
   query<R extends QueryResultRow = QueryResultRow>(
     text: string,
     params?: readonly unknown[],
   ): Promise<QueryResult<R>>;
 }
+
+/** `read committed` is Postgres' default, and what a bare `BEGIN` gives you. */
+export type IsolationLevel = 'serializable' | 'read committed';
 
 export interface TxOptions {
   readonly isolation?: 'serializable';
@@ -44,10 +57,12 @@ const depth = new AsyncLocalStorage<number>();
 function makeTx(
   client: PoolClient,
   attempt: number,
+  isolation: IsolationLevel,
 ): { tx: Tx; invalidate: () => void } {
   let done = false;
   const tx = {
     attempt,
+    isolation,
     query: <R extends QueryResultRow = QueryResultRow>(
       text: string,
       params?: readonly unknown[],
@@ -122,11 +137,15 @@ export async function withTransaction<T>(fn: (tx: Tx) => Promise<T>, opts?: TxOp
       client.release(err);
     };
 
-    const { tx, invalidate } = makeTx(client, attempt);
+    // Derived once, so `tx.isolation` and the BEGIN below can never describe different
+    // transactions — the whole value of the field is that a caller can trust it.
+    const isolation: IsolationLevel =
+      opts?.isolation === 'serializable' ? 'serializable' : 'read committed';
+    const { tx, invalidate } = makeTx(client, attempt, isolation);
 
     try {
       await client.query(
-        opts?.isolation === 'serializable' ? 'BEGIN ISOLATION LEVEL SERIALIZABLE' : 'BEGIN',
+        isolation === 'serializable' ? 'BEGIN ISOLATION LEVEL SERIALIZABLE' : 'BEGIN',
       );
 
       // SET LOCAL context for split 13's audit triggers. `true` (is_local) makes these

@@ -1,0 +1,66 @@
+/**
+ * `@app/ledger` — split 02. The double-entry ledger and its primitives.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────────────────
+ * READ THIS BEFORE CALLING `postEntries` FROM ANYWHERE THAT IS NOT AN HTTP HANDLER.
+ * ─────────────────────────────────────────────────────────────────────────────────────────
+ *
+ * Spec §6.11 says `postEntries` takes "a `Tx` and nothing else — no request context, no
+ * ambient async-local state", so that split 12 can put it behind an SQS FIFO consumer per
+ * hot account. Spec §6.3 step 5 has it call `enqueueEvent`, and 01's `enqueueEvent` THROWS
+ * when there is no ambient `RequestContext` (`outbox_events.correlation_id` is NOT NULL).
+ *
+ * Both cannot be literally true. The resolution (plan §3.5) is that §6.11 forbids ambient
+ * state **of 02's own invention** — no request object, no principal, no wallet id read out
+ * of an ALS this package owns. The correlation id is 01's cross-cutting trace concern, and
+ * every entry point into the ledger is responsible for establishing it:
+ *
+ *   - HTTP handlers get it free from `@app/http`'s `requestContextPlugin`.
+ *   - The hold-expiry sweeper wraps each tick in `runWithContext`. It is not under a request.
+ *   - Any test calling `postEntries` directly must wrap itself the same way.
+ *   - **Split 12's queue consumer must wrap each message in `runWithContext`** before calling
+ *     `postEntries`. This is a written contract, recorded here so it is inherited by reading
+ *     rather than by a production stack trace.
+ *
+ * Beyond that, §6.11 holds and must keep holding: the ledger's write path stays callable
+ * from a queue consumer.
+ */
+
+export {
+  type Account,
+  type AccountKind,
+  type AccountStatus,
+  availableCents,
+  CUSTOMER_FACING_KINDS,
+  type Direction,
+  type EntryState,
+  type Hold,
+  type HoldState,
+  type Leg,
+  SINGLETON_KINDS,
+} from './types.ts';
+
+export {
+  AccountNotActiveError,
+  AccountNotFoundError,
+  AmountOutOfRangeError,
+  CurrencyMismatchError,
+  DuplicateLegError,
+  ForbiddenWalletError,
+  HoldExpiredError,
+  HoldNotFoundError,
+  HoldNotPendingError,
+  InsufficientFundsError,
+  InvalidAmountError,
+  InvalidQrPayloadError,
+  LedgerError,
+  NotInSerializableTransactionError,
+  QrAmountMismatchError,
+  RecipientNotFoundError,
+  RefIdAlreadyPostedError,
+  RiskBlockedError,
+  RiskUnavailableError,
+  SelfTransferError,
+  SerializationRetriesExhaustedError,
+  UnbalancedPostingError,
+} from './errors.ts';

@@ -10,4 +10,9 @@ export {
 } from './errors.ts';
 export { closePool, getPool, query, setPoolOverride } from './pool.ts';
 export { migrate, type MigrationResult } from './migrate.ts';
-export { type Tx, type TxOptions, withTransaction } from './with-transaction.ts';
+export {
+  type IsolationLevel,
+  type Tx,
+  type TxOptions,
+  withTransaction,
+} from './with-transaction.ts';
