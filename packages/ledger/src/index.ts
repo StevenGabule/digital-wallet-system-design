@@ -34,6 +34,19 @@ export {
 
 export { claimExpiredHolds, placeHold, releaseHold, settleHold } from './holds.ts';
 
+export { getAccount, getBalance, openAccount, resumAccount } from './accounts.ts';
+
+export {
+  allowAllRiskGate,
+  assessWithDeadline,
+  postgresWalletDirectory,
+  RISK_DEADLINE_MS,
+  type RiskContext,
+  type RiskDecision,
+  type RiskGate,
+  type WalletDirectory,
+} from './ports.ts';
+
 // `postEntriesUnsorted` is deliberately NOT re-exported: it is the negative control for the
 // deadlock proof and belongs to the concurrency test, not to the public surface.
 export {
