@@ -33,12 +33,32 @@ function transfer(post: Poster, from: string, to: string, amount: number): Promi
   );
 }
 
-/** Postgres' own deadlock counter — the only witness that does not depend on our error mapping. */
+/**
+ * Postgres' own deadlock counter — the only witness that does not depend on our error
+ * mapping, since withTransaction retries 40P01 and a retried deadlock never reaches the
+ * client at all.
+ *
+ * CAVEAT, and it is why the assertions below are shaped the way they are: this counter is
+ * PER DATABASE, not per schema. All eight vitest workers share it, so a deadlock produced by
+ * another suite would be attributed here. Today this file is the only thing in the repo that
+ * can deadlock (everything else locks in sorted order through `postEntries`), so an exact
+ * `toBe(before)` is sound. If a future split adds another lock-ordering path, this becomes a
+ * flaky assertion and the fix is a dedicated database for the deadlock suite, not a loosened
+ * comparison.
+ */
 async function deadlockCount(): Promise<bigint> {
   const { rows } = await getPool().query<{ deadlocks: string }>(
     'SELECT deadlocks::text FROM pg_stat_database WHERE datname = current_database()',
   );
   return BigInt(rows[0]?.deadlocks ?? '0');
+}
+
+/** 40P01 that survived the retry budget and reached the caller. */
+function clientVisibleDeadlocks(results: PromiseSettledResult<unknown>[]): unknown[] {
+  return results
+    .filter((r) => r.status === 'rejected')
+    .map((r) => (r as PromiseRejectedResult).reason)
+    .filter((e) => String((e as { cause?: unknown }).cause).includes('deadlock'));
 }
 
 describe('§9.3 concurrency', () => {
@@ -62,9 +82,19 @@ describe('§9.3 concurrency', () => {
     }
     const results = await Promise.allSettled(work);
 
+    // VACUITY GUARD, first. Every assertion below is satisfied trivially if nothing ran:
+    // zero deadlocks, no unexpected rejections, and conservation all hold when no money
+    // moved at all. Without this line the test would stay green if postEntries started
+    // rejecting everything.
+    const succeeded = results.filter((r) => r.status === 'fulfilled').length;
+    expect(succeeded, 'no transfer succeeded — the rest of this test proves nothing').toBeGreaterThan(
+      50,
+    );
+
     // THE claim under test, and it is exact: sorted locking means no cycle EXISTS to detect,
     // so any deadlock at all falsifies the mechanism. Not "few" — zero.
     expect(await deadlockCount()).toBe(before);
+    expect(clientVisibleDeadlocks(results)).toEqual([]);
 
     /**
      * 40001 is a DIFFERENT phenomenon and sorted locking neither prevents nor claims to.
@@ -185,6 +215,45 @@ describe('§9.3 concurrency', () => {
     // And the global invariant, with no WHERE clause.
     expect(await wholeTableSum()).toBe(0n);
   }, 180_000);
+
+  it('concurrent postings sharing a refId: exactly one lands, even on disjoint accounts', async () => {
+    // `ledger_entries.ref_id` cannot be UNIQUE — a refId spans two to four legs — so the
+    // duplicate guard is the pre-check plus SSI. On SHARED accounts the row locks serialize
+    // the two attempts and the guard is uninteresting. DISJOINT accounts are the real test:
+    // no lock is common to both, and SERIALIZABLE's predicate lock on the ref_id index range
+    // is the only thing standing between one causal event and two postings of it.
+    const [w, x, y, z] = await Promise.all([
+      fundedWallet(db.pool, 5_000),
+      openAccount(db.pool, 'user_wallet'),
+      fundedWallet(db.pool, 5_000),
+      openAccount(db.pool, 'user_wallet'),
+    ]);
+    const sharedRef = newId('ref');
+
+    const post = (from: string, to: string): Promise<unknown> =>
+      withCtx(() =>
+        withTransaction(
+          (tx) =>
+            postEntries(tx, {
+              refId: sharedRef,
+              legs: [
+                { accountId: from, direction: 'debit', amountCents: cents(100) },
+                { accountId: to, direction: 'credit', amountCents: cents(100) },
+              ],
+            }),
+          { isolation: 'serializable' },
+        ),
+      );
+
+    const results = await Promise.allSettled([post(w ?? '', x ?? ''), post(y ?? '', z ?? '')]);
+    const ok = results.filter((r) => r.status === 'fulfilled');
+    expect(ok).toHaveLength(1);
+
+    // And the loser must have written nothing: two legs under this refId, not four.
+    const legs = await query('SELECT 1 FROM ledger_entries WHERE ref_id = $1', [sharedRef]);
+    expect(legs.rows).toHaveLength(2);
+    expect(await wholeTableSum()).toBe(0n);
+  }, 60_000);
 
   it('explain-lock-order: LockRows sits above the sort', async () => {
     // §6.4's tripwire. If a future planner emits LockRows BELOW the sort, rows stop being

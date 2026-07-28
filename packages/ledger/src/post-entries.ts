@@ -210,8 +210,20 @@ async function postEntriesInternal(
     ]),
   );
 
-  // Issued between the lock and the assertions, under the locks: a concurrent duplicate is
-  // then serialized behind us rather than racing us.
+  /**
+   * Issued between the lock and the assertions, under the locks.
+   *
+   * `ledger_entries.ref_id` CANNOT carry a unique constraint — a refId legitimately spans two
+   * to four legs — so this pre-check plus SSI is the whole mechanism. For two postings that
+   * share a refId AND an account, the row locks above already serialize them. For two that
+   * share a refId but touch DISJOINT accounts, the locks do nothing and SERIALIZABLE is
+   * carrying it: this read takes a predicate lock on the ref_id index range, a concurrent
+   * insert into that range conflicts, one side gets 40001, and its retry finds the row and
+   * raises RefIdAlreadyPostedError. That path is proven by
+   * `ledger.concurrency.int.test.ts::concurrent postings sharing a refId`, because it is
+   * exactly the kind of guarantee that quietly disappears if someone "optimises" the
+   * isolation level.
+   */
   const existing = await tx.query('SELECT 1 FROM ledger_entries WHERE ref_id = $1 LIMIT 1', [
     refId,
   ]);
@@ -277,7 +289,13 @@ async function postEntriesInternal(
   );
   // Transaction START time (now() = transaction_timestamp()), not commit time — the same
   // value every leg of this posting carries.
-  const occurredAt = inserted.rows[0]?.created_at ?? new Date(0);
+  const occurredAt = inserted.rows[0]?.created_at;
+  if (occurredAt === undefined) {
+    // Unreachable: validateShape guarantees at least two legs, so RETURNING yields rows.
+    // Throwing beats defaulting — an epoch-0 `occurredAt` in a domain event is a silently
+    // wrong fact that every downstream consumer would carry forward.
+    throw new Error('postEntries: INSERT returned no rows');
+  }
 
   // ── 4. Balance cache. SAME TRANSACTION, never after, and in the same sorted order as the
   //       locks so this cannot introduce a cycle the locking step avoided.
