@@ -13,7 +13,12 @@ const TEST_DB_POOL_MAX = '5';
 // workspace package, so a test placed next to its source is never silently skipped
 // (passWithNoTests would report that as green).
 const INTEGRATION_GLOB = '**/*.int.test.ts';
-const ALL_TESTS = ['packages/*/**/*.test.ts', 'services/*/**/*.test.ts'];
+// The root `test/` entry carries the same weight as the other two: without it a root-level
+// unit test would match NEITHER project and passWithNoTests would report it green — the
+// exact silent-skip this split is designed to prevent. (Today the only root test is the
+// section-10 DoD 12 fixture, which is integration; the entry is here so that stays true by
+// construction rather than by luck.)
+const ALL_TESTS = ['packages/*/**/*.test.ts', 'services/*/**/*.test.ts', 'test/**/*.test.ts'];
 
 export default defineConfig({
   test: {
@@ -48,7 +53,14 @@ export default defineConfig({
         extends: true,
         test: {
           name: 'integration',
-          include: [`packages/*/**/${INTEGRATION_GLOB}`, `services/*/**/${INTEGRATION_GLOB}`],
+          // The root `test/` entry is for the DoD 12 fixture (section 10): it must live
+          // outside packages/ and services/ to prove a downstream split composes 01's
+          // primitives through their published surfaces alone.
+          include: [
+            `packages/*/**/${INTEGRATION_GLOB}`,
+            `services/*/**/${INTEGRATION_GLOB}`,
+            `test/${INTEGRATION_GLOB}`,
+          ],
           // Integration suites need the Compose stack's connection details; services get
           // the same values via `node --env-file=.env`.
           setupFiles: ['./test/setup.ts'],

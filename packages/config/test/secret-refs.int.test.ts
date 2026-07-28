@@ -6,9 +6,13 @@ import { disposeConfig, getConfig, initConfig } from '../src/index.ts';
  * routing) is in `env.test.ts`.
  *
  * Compose's LocalStack `SERVICES` list deliberately excludes Secrets Manager, and
- * `compose.yaml` is §6.7-verbatim and owned by section 01 — so full emulation is out of
- * scope. What is under test is that the reference is *routed to the endpoint* rather than
- * used verbatim as the secret.
+ * `compose.yaml` is owned by section 01 — so full emulation is out of scope. What is under
+ * test is that the reference is *routed to the endpoint* rather than used verbatim as the
+ * secret.
+ *
+ * (No longer §6.7-verbatim: section 10's audit corrected the LocalStack healthcheck, which
+ * matched only `"available"` and so went permanently unhealthy after the first test run.
+ * The `SERVICES` list this comment depends on is untouched.)
  */
 const LITERAL = 'integration-literal-secret-0123456789';
 

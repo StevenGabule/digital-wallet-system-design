@@ -20,9 +20,20 @@ services:
     ports: ["127.0.0.1:54567:4566"]
     volumes: ["localstack:/var/lib/localstack"]
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf localhost:4566/_localstack/health | grep -q '\"dynamodb\": \"available\"'"]
+      # BOTH states, deliberately. LocalStack reports a service as "available" only until
+      # something first calls it; from then on it is "running" for the container's life.
+      # Matching "available" alone means the stack reports healthy on a cold boot and then
+      # goes permanently unhealthy the moment the first test touches DynamoDB — which makes
+      # `infra:up --wait` fail on every run after the first (DoD 11: four healthy).
+      # BOTH services 01 actually uses, not just dynamodb: the outbox publisher talks to
+      # EventBridge ("events"), so a gate that ignores it can report healthy while the half
+      # of the stack section 06 depends on is still coming up.
+      test: ["CMD-SHELL", "curl -sf localhost:4566/_localstack/health | grep -qE '\"dynamodb\": \"(available|running)\"' && curl -sf localhost:4566/_localstack/health | grep -qE '\"events\": \"(available|running)\"'"]
       interval: 3s
       retries: 40
+      # Matches postgres' grace window. Without it the first probe fires 3 s in, against a
+      # LocalStack that takes appreciably longer than that to serve /_localstack/health.
+      start_period: 5s
   redis:                       # declared by 01, used by 12
     image: redis:7-alpine
     ports: ["127.0.0.1:56380:6379"]

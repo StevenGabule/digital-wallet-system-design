@@ -50,6 +50,10 @@
     "section-08-http-api": {
       "status": "complete",
       "commit_hash": "0ec9f2b"
+    },
+    "section-09-idempotency": {
+      "status": "complete",
+      "commit_hash": "d26dc3f"
     }
   },
   "pre_commit": {

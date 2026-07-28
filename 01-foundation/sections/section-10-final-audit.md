@@ -113,3 +113,123 @@ One commit closing the split:
 ## Gate (definition of done for this section)
 
 Grep test green with zero hits; DoD 12 fixture green against the live stack; `npm run test:m3` 50/50; the clean-checkout sequence green end-to-end; all twelve DoD items checked with named evidence; final commit landed with stage letter J and the evidence list in the message. This closes Split 01.
+---
+
+# IMPLEMENTATION RECORD (what was actually built)
+
+Stage J executed 2026-07-29. All five deliverables landed. This section is the audit, so the
+record below is the audit result, not just a file list.
+
+## Files created
+
+| File | Project | Purpose |
+|---|---|---|
+| `packages/config/test/aws-endpoint-url-only.test.ts` | unit | Deliverable 1 — the §6.6 grep test. **4 tests**, not the 2 planned (see deviations) |
+| `test/dod12-fixture.int.test.ts` | integration | Deliverable 2 — the DoD 12 fixture. Named `*.int.test.ts`, not `*.test.ts` as the plan wrote it, to match section-01's integration naming convention |
+
+## Files modified
+
+| File | Change | Why |
+|---|---|---|
+| `vitest.config.ts` | root `test/` added to **both** projects' includes | Plan called for the integration include only; adding it to `ALL_TESTS` too closes a silent-skip hole (a root unit test would have matched neither project, and `passWithNoTests: true` would report it green) |
+| `tsconfig.json` | `test/**/*.ts` added to `include` | Planned root-config line |
+| `infra/compose.yaml` | LocalStack healthcheck: `(available\|running)`, gate on `events` as well as `dynamodb`, `start_period: 5s` | **DoD 11 defect, see below.** A section-01 file — deliberate stage deviation |
+| `packages/config/src/aws.ts` | doc comment reworded | The grep test scans whole file text, comments included; the comment spelled out two of its own needles. Comment-only, no behavior change — but still a package `src` edit, a deliberate stage deviation |
+| `packages/config/test/secret-refs.int.test.ts` | prose corrected | Asserted `compose.yaml` was "§6.7-verbatim"; no longer true after the healthcheck fix |
+| `eslint.config.js` | comment added by `BANNED_IDENTIFIERS` | Records that inside the scan scope the ban extends to prose — a precedent previously documented only inside `aws.ts` |
+
+## Deviations from the plan, with rationale
+
+1. **The grep test carries 4 tests, not 2.** Code review found the planned shape had a
+   silent-pass hole and two unguarded DoD 10 clauses. Added, with the user's agreement:
+   - a **per-root** emptiness guard (a single `files.length > 20` was satisfiable by
+     `packages/` alone — 40 files there vs 2 under `services/` — so `services/` could have
+     dropped out of the scan while the suite stayed green);
+   - `has no inline eslint-disable of either §6.6 fence` — the plan's own rationale is "a lint
+     rule can be disabled inline", and nothing was checking for that. Covers **both** fences,
+     including fence 1's `process.env`, for which there is deliberately no needle (`process.env`
+     appears in legitimate prose in five comments; a substring needle cannot tell a mention
+     from a read, and adding one would have forced comment rewrites in three more `src` files);
+   - `confines local/cloud branching to packages/config` — asserts `endpointUrl` appears in no
+     scanned file outside `packages/config/src/`. This is DoD 10's *real* invariant and no lint
+     rule covers it. Keyed on `endpointUrl`, not `AWS_ENDPOINT_URL`, because the env var name
+     is legitimately spelled out in prose (`packages/outbox/src/publisher.ts:16`).
+
+2. **§12.5's five needles are unchanged.** The three additions above are separate assertions,
+   not extra needles. Fragment assembly is exact as specified.
+
+3. **The DoD 12 fixture sends two requests, not one.** The plan said one happy path is enough.
+   Review established that `idempotencyOnSend` swallows completion failures by design, so a
+   single request cannot distinguish a working `store.complete()` from a broken one. The second
+   request asserts `idempotent-replay: true`, a byte-identical body, and — the load-bearing
+   assertion — that the outbox row count is **still 1**, i.e. the handler did not re-run.
+
+4. **Stage-J discipline was broken twice, deliberately:** `packages/config/src/aws.ts`
+   (comment-only) and `infra/compose.yaml` (section 01's file). Both were necessary to make
+   Stage J's own deliverables pass. Per the plan's audit discipline, the clean-checkout run was
+   performed **after** both landed.
+
+## Defects found by this audit
+
+### DoD 11 — LocalStack healthcheck (fixed here)
+
+The healthcheck matched `"dynamodb": "available"` only. LocalStack reports a service as
+`available` **only until something first calls it**; from then on it is `running` for the
+container's life. The stack therefore reported healthy on a cold boot and went **permanently
+unhealthy the moment the first test touched DynamoDB** — meaning `npm run infra:up` (which uses
+`--wait`) would fail on every run after the first. Observed failing streak before the fix: 3126
+consecutive probes. Widened per the user's decision to gate on `events` (EventBridge, used by
+section 06) as well, with a `start_period: 5s` matching postgres.
+
+### DoD item 10's text is stale (recorded, not fixed)
+
+The item says "the only local/cloud branches are the **two** `endpoint !== undefined`
+expressions in config". There are **four**: `packages/config/src/aws.ts:34`, `:57`, `:65` and
+`packages/config/src/env.ts:139`. The spirit holds — all four sit inside `packages/config` and
+all derive from the single `AWS_ENDPOINT_URL` switch — and the new
+`confines local/cloud branching` test now enforces the spirit mechanically. The count in the
+spec text is simply wrong.
+
+### `packages/http` 413 test is flaky under cold-cache full-suite load (recorded, NOT fixed)
+
+`envelope.int.test.ts > maps an oversized body to 413, not 500` failed **once**, on the first
+full-suite run in the clean checkout immediately after a cold `npm install`. It passed in
+isolation immediately afterwards, and the very next full-suite run in the same checkout was
+47/47 green. Not reproduced since.
+
+Untested hypothesis, recorded as such: Fastify aborting an over-`bodyLimit` request can reset
+the connection before the client reads the response, so `fetch` sees a transport error rather
+than the 413; a cold esbuild transform under 8 workers widens that window. **This is a
+section-08 defect, not a section-10 one** — Stage J does not patch other sections' packages.
+It should be diagnosed and fixed in `packages/http`.
+
+### `npm audit`: 5 high-severity advisories (recorded, not fixed)
+
+All one issue: `brace-expansion` DoS reaching `eslint` transitively via `minimatch` /
+`@eslint/config-array` / `@eslint/eslintrc`. **devDependency only, no runtime exposure.** The
+remedy is `eslint@10`, a breaking major — not a change to make in a final-audit stage.
+
+## DoD audit result — twelve items, evidence named
+
+Run from a fresh `git clone` into a scratch directory with `node_modules` and `.env` deleted,
+after all fixes above had landed.
+
+| # | Item | Evidence | Result |
+|---|---|---|---|
+| 1 | Clean-checkout sequence (§12.4) | fresh clone; `npm install && npm run infra:up && npm run infra:bootstrap && npm run db:migrate && npm test`; `.env` materialized from `.env.example` and confirmed gitignored | **PASS** (one non-reproducing flake on first run, see above) |
+| 2 | Nine `packages/*`, two `services/*`; no build step; `tsc --noEmit` clean | `ls`: 9 + 2 confirmed; no strip/transform flag in any `package.json` script; `npm run typecheck` | **PASS** |
+| 3 | `Money` the only money representation; no float arithmetic on an amount; overflow throws | `money.test.ts` + manual scan of `packages/*/src`, `services/*/src`: every division is epoch-seconds or BigInt-inside-`Money`; none touches a float amount | **PASS** |
+| 4 | `withTransaction` retries `40001`/`40P01`, distinguishes `TxRolledBack` from `TxInDoubt`, throws on nesting | `serializable-retry.int.test.ts`, `retry-exhaustion.int.test.ts`, `in-doubt.int.test.ts`, `nesting.int.test.ts` | **PASS** |
+| 5 | `enqueueEvent(pool, …)` is a compile error | `packages/outbox/test/tx-nominal.type-test.ts` | **PASS** |
+| 6 | M3: 50 consecutive runs, each exactly one 200 / one 409 / one handler execution | `npm run test:m3` — **50/50, exit 0**, plus the in-test ×50 loop in `m3-race.int.test.ts` (§12.18 requires both) | **PASS** |
+| 7 | Idempotency record carries 48 h `ttl` and principal-namespaced `pk` | `ttl.int.test.ts`, `principal-scoping.int.test.ts` | **PASS** |
+| 8 | Publisher survives kill mid-batch, stable `event_id`; §12.3 metrics | `at-least-once.int.test.ts`, `publisher-tick.int.test.ts`, `metrics.test.ts` | **PASS** |
+| 9 | Migration runner idempotent, checksum-guarded, safe under `Promise.all` | `migrate.int.test.ts`, `migrate-concurrent.int.test.ts` | **PASS** |
+| 10 | `AWS_ENDPOINT_URL` check | `aws-endpoint-url-only.test.ts` (4 tests), `npm run lint`, `aws-clients.test.ts` | **PASS** — item text's "two expressions" is stale, see above |
+| 11 | Compose binds `55433`/`54567`/`56380`/`59201` on `127.0.0.1`; all four healthy | `npm run infra:up` + `docker compose ps`: four healthy — **only after the healthcheck defect above was fixed** | **PASS (after fix)** |
+| 12 | A downstream split composes the five primitives without editing any 01 package | `test/dod12-fixture.int.test.ts` | **PASS** |
+
+## Final state
+
+`npm run verify` green: typecheck + lint + smoke + **47 test files, 452 tests**.
+`npm run test:m3`: 50/50. Four Compose services healthy. Split 01 closed.

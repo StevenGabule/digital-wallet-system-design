@@ -6,6 +6,7 @@
     "services/*/src/**/*.ts",
     "services/*/test/**/*.ts",
     "infra/**/*.ts",
+    "test/**/*.ts",
     "vitest.config.ts"
   ]
 }

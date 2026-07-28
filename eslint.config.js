@@ -2,7 +2,10 @@ import tsParser from '@typescript-eslint/parser';
 
 // §6.6 fence 2: local-vs-cloud must be AWS_ENDPOINT_URL and nothing else.
 // Fragment-assembled in the §6.6 grep test (section 10); spelled out here because
-// ESLint needs literal identifier names.
+// ESLint needs literal identifier names — and because this file sits OUTSIDE that test's
+// scan scope (`packages/*/src` + `services/*/src`). Inside the scope the ban extends to
+// prose: no file under any `src/` may spell these out even in a comment, since the scan
+// reads whole file text. `packages/config/src/aws.ts` describes the rule without naming it.
 const BANNED_IDENTIFIERS = [
   'NODE_ENV',
   'isLocal',

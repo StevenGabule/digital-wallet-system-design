@@ -12,8 +12,10 @@ import { getConfig } from './store.ts';
  * THE ENTIRE LOCAL/CLOUD DIFFERENCE IN THE CODEBASE.
  *
  * `credentials: undefined` selects the SDK's default provider chain (an IAM role in cloud).
- * Both branches derive from the single switch, `AWS_ENDPOINT_URL`. There is no NODE_ENV, no
- * isLocal, no per-environment branching anywhere else — lint- and test-enforced.
+ * Both branches derive from the single switch, `AWS_ENDPOINT_URL`. No environment-name flag
+ * and no environment-flavor predicate exists anywhere else — lint- and test-enforced.
+ * (The banned spellings are deliberately not written out here: §6.6's grep test scans this
+ * file's whole text, comments included.)
  *
  * `endpointUrl` is normalized to `undefined` for an empty value in env.ts, so
  * `!== undefined` and truthiness coincide; the explicit form is used everywhere so the
