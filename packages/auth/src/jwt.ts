@@ -20,12 +20,13 @@ const SUB_RE = /^[a-z]{2,3}_[0-9a-z]{16}$/;
 
 /**
  * An HMAC-SHA256 signature is 32 bytes = exactly 43 base64url characters. Enforced BEFORE
- * decoding, because `Buffer.from(s, 'base64url')` is non-canonical: the final character
- * carries only 2 significant bits, so four different strings decode to the same 32 bytes,
- * and Node additionally accepts `=` padding, the `+`/`/` alphabet, and embedded whitespace.
- * Without this, one bearer string has many spellings — and anything that keys on the raw
- * token (a revocation list, a replay cache, a per-token rate limit) is bypassable by a
- * one-character mutation while authentication still succeeds.
+ * decoding, because `Buffer.from(s, 'base64url')` accepts `=` padding, the `+`/`/` alphabet
+ * and embedded whitespace.
+ *
+ * THIS REGEX ALONE IS NOT ENOUGH, and an earlier version of this comment claimed otherwise.
+ * It constrains the alphabet and the length; it cannot constrain the *padding bits* in the
+ * final character, so the four-spellings problem it describes survived it. See the canonical
+ * re-encode check in `verifyToken`, which is what actually closes that hole.
  */
 const SIGNATURE_RE = /^[A-Za-z0-9_-]{43}$/;
 
@@ -73,6 +74,24 @@ export function verifyToken(token: string): Principal {
   const presented = Buffer.from(signature, 'base64url');
   // timingSafeEqual throws on a length mismatch, and an unequal length is itself a 401.
   if (presented.length !== expected.length) reject();
+
+  /**
+   * CANONICAL SPELLING. 32 bytes is 43 base64url characters: 42 × 6 = 252 bits, so the final
+   * character carries 4 significant bits and 2 PADDING bits. Node's decoder ignores the
+   * padding, so the four strings whose final character sits at indices L, L+1, L+2, L+3
+   * decode to byte-identical digests and every one of them passes `timingSafeEqual`.
+   * `SIGNATURE_RE` constrains alphabet and length only, so all four sail through it.
+   *
+   * One bearer token with four spellings defeats anything keyed on the raw token string: a
+   * revocation list, a replay cache, a per-token rate limit. Re-encoding the decoded bytes
+   * and demanding an exact match pins the token to exactly one string.
+   *
+   * Found by `jwt.test.ts`'s non-canonical-spelling case, which mutated the final character
+   * to 'A'/'B' and so only exposed this when a signature happened to end in 'A' — about one
+   * run in 64. It read as flaky; it was an intermittent probe of a real hole.
+   */
+  if (presented.toString('base64url') !== signature) reject();
+
   if (!timingSafeEqual(presented, expected)) reject();
 
   let claims: unknown;

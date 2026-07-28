@@ -226,10 +226,37 @@ describe('verifyToken rejects', () => {
     expectUnauthenticated(() => verifyToken(`${h}.${p}.${sig}`));
   });
 
+  it('rejects EVERY final-character alias of a valid signature', () => {
+    // The original spelling of this case mutated the last character to 'A' or 'B' and so
+    // only exercised the alias when a signature happened to end in 'A' — about one run in
+    // 64, which is why it read as flaky. It was not flaky; it was an intermittent probe of a
+    // real hole (verifyToken compared decoded BYTES, and four spellings decode alike).
+    //
+    // Deterministic version: for the signature we actually have, try all three aliases of
+    // its final character. 32 bytes is 43 base64url chars, so that character carries 4
+    // significant bits and 2 padding bits — indices L..L+3 decode identically.
+    const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const token = signToken({ userId: USER, scopes: [] });
+    const [h, p, s] = token.split('.');
+    const sig = s ?? '';
+    const last = ALPHABET.indexOf(sig.slice(42));
+    expect(last).toBeGreaterThanOrEqual(0);
+
+    const canonical = last - (last % 4);
+    let aliasesTried = 0;
+    for (let i = canonical; i < canonical + 4; i += 1) {
+      const alias = sig.slice(0, 42) + ALPHABET[i];
+      if (alias === sig) continue;
+      // Same bytes, different string. Byte comparison alone accepts all of these.
+      expect(Buffer.from(alias, 'base64url').equals(Buffer.from(sig, 'base64url'))).toBe(true);
+      expectUnauthenticated(() => verifyToken(`${h}.${p}.${alias}`));
+      aliasesTried += 1;
+    }
+    expect(aliasesTried, 'no alias was exercised — the test proved nothing').toBe(3);
+  });
+
   it.each([
     ['a padded signature', (s: string) => `${s}=`],
-    ['a signature with a mutated final character', (s: string) =>
-      s.slice(0, 42) + String.fromCharCode(s.charCodeAt(42) === 65 ? 66 : 65)],
     ['a standard-alphabet signature', (s: string) => s.replaceAll('-', '+').replaceAll('_', '/')],
     ['a signature with embedded whitespace', (s: string) => `${s.slice(0, 20)} ${s.slice(20)}`],
   ])('a non-canonical signature spelling — %s', (_label, mutate) => {
