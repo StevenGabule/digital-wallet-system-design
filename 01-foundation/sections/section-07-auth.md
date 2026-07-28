@@ -142,6 +142,79 @@ The preHandler-order contract this plugin slots into (§5.3, for context only �
 - `plugin.test.ts` integration cases over the real server (no token → wire 401, missing scope → wire 403) and the "principal populated before `idempotent()`" ordering test (`prehandler-order.test.ts`) — sections 08/09, where the server envelope and idempotency middleware exist.
 - Any credential store, sessions endpoint, or login flow — split 03.
 
+## AS BUILT (post-implementation)
+
+`npm run verify` green: **394 tests** repo-wide, 74 in this package. Unit only — no stack.
+
+```
+packages/auth/src/{jwt,scopes,plugin,index}.ts
+packages/auth/test/{jwt,scopes,plugin}.test.ts     48 + 13 + 13
+```
+
+### Security fixes found by review
+
+Detail in `01-foundation/implementation/code_review/section-07-{review,interview}.md`.
+
+1. **Signature malleability.** base64url is not canonical: an HMAC-SHA256 signature is 43
+   characters carrying 258 bits, so the final character's low 2 bits are discarded — four
+   spellings decode to the same 32 bytes — and Node also accepts `=` padding, the `+`/`/`
+   alphabet, and embedded whitespace. Verified directly. Not a forgery, but one bearer token
+   would have many spellings, defeating anything keyed on the raw string (revocation list,
+   replay cache, per-token rate limit). Now a strict `^[A-Za-z0-9_-]{43}$` check *before*
+   decoding.
+2. **Scope injection at the mint.** `signToken({ scopes: ['wallet:read admin'] })` produced a
+   token that verified as **two** scopes — the claim is space-delimited and the issuer never
+   validated it. Split 03 will derive scopes from role data, so this had to close at the
+   mint. `signToken` now rejects empty or whitespace-containing scopes, and a `NaN` `ttlSec`
+   (which serialized `exp` as `null` and minted a token that always 401s).
+3. **Both gates crashed past on `undefined`.** `principal === null` is wrong when the value
+   comes from a runtime decoration in another package: an unregistered `authPlugin` leaves it
+   `undefined`, the guard is skipped, and `new Set(principal.scopes)` throws — a **500 instead
+   of a 401**. A gate whose misconfiguration failure mode is "crash past" rather than "deny"
+   is the wrong shape. Now `== null`.
+4. **`requireScopes()` with zero scopes failed open** (`[].every(…)` is `true`), and my own
+   test asserted that as correct. It now throws at construction; a route wanting only
+   authentication uses `requireAuth`.
+5. `SCOPES` was runtime-mutable (`as const` is compile-time only) — now frozen. Bearer parsing
+   was case-sensitive, which 401s an RFC-7235-compliant `bearer` client.
+
+### Two suites that could have passed vacuously
+
+- **No positive control on `craft()`.** Thirteen crafted-rejection tests assumed `craft`
+  reproduced the production signature. Had it drifted, all thirteen would still pass — while
+  failing at the *signature* step, leaving the `iss`/`exp`/`sub` checks they are named for
+  unexercised. One assertion fixes it.
+- **The `JSON.parse` try/catch was unreachable.** Every "malformed" case died at the signature
+  length guard first, so `JSON.parse` never threw and deleting the handler was a surviving
+  mutant — a correctly-signed non-JSON payload would have escaped as a raw `SyntaxError`
+  (500) instead of the mandated 401. Now covered by a properly-signed garbage payload.
+
+### Correction to an earlier claim of mine
+
+I reported mutation-checking "the header's `alg` is never read". That is not what the RS256
+test proves — swapping the header breaks the HMAC under *any* implementation, so the test
+passes either way. The mutant I ran was killed by the `alg: none` test. The invariant is
+unobservable from outside; what the tests pin is the outcome, which is what matters.
+
+Four defences are mutation-checked: the canonical-signature guard, mint-time scope
+validation, the `== null` gates, and the no-header-continues rule.
+
+### Accepted / deferred
+
+| Item | Reason |
+|---|---|
+| `SUB_RE` is looser than `@app/core`'s Crockford grammar and accepts any 2–3 char prefix, so `wal_…` is a valid subject. | §12.16 pins the regex verbatim. Documented in-code: a consumer needing the stricter check calls `isId('usr', …)` rather than assuming the two agree. |
+| `requireScopes` returns an async handler typed as the callback-form `preHandlerHookHandler`. | The spec pins the return type. Fastify duck-types the thenable; the hazard is a caller passing `done`. Section 08 is the only caller and uses `preHandler:`. |
+| No `WWW-Authenticate: Bearer` on 401s (RFC 7235 §3.1). | Section 08 owns the error handler — hand-off. |
+| `fp` declares no `dependencies: ['request-context-plugin']`. | That plugin does not exist until section 08; declaring it now would break registration — hand-off. |
+
+### Hand-offs to section 08
+
+- Register `authPlugin` **after** `requestContextPlugin` (§5.3), and add the `fp` dependency
+  declaration once the latter has a name.
+- Emit `WWW-Authenticate: Bearer` on 401 responses.
+- Call `requireScopes(...)` only as a `preHandler:` value, never with a `done` callback.
+
 ## Gate (definition of done for this section)
 
 `jwt.test.ts` green (including the bad-`sub` cases), `scopes.test.ts` green (including the `@ts-expect-error` compile fixture under `tsc --noEmit`). Full `npm run verify` (typecheck && lint && test, sequential) green. One commit, stage letter **G** in the message.

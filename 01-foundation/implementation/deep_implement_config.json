@@ -38,6 +38,10 @@
     "section-05-db-migrations": {
       "status": "complete",
       "commit_hash": "f04742f"
+    },
+    "section-06-outbox": {
+      "status": "complete",
+      "commit_hash": "7fc32ff"
     }
   },
   "pre_commit": {

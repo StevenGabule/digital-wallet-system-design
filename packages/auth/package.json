@@ -2,5 +2,13 @@
   "name": "@app/auth",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts" }
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@app/config": "*",
+    "@app/core": "*",
+    "fastify": "^5.10.0",
+    "fastify-plugin": "^5.0.1"
+  }
 }
