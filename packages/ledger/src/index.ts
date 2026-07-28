@@ -32,6 +32,15 @@ export {
   type Queryable,
 } from './chart-of-accounts.ts';
 
+// `postEntriesUnsorted` is deliberately NOT re-exported: it is the negative control for the
+// deadlock proof and belongs to the concurrency test, not to the public surface.
+export {
+  postEntries,
+  type PostEntriesArgs,
+  type PostingBalances,
+  type PostingResult,
+} from './post-entries.ts';
+
 export {
   type Account,
   type AccountKind,
