@@ -1,6 +1,7 @@
 import { getConfig } from '@app/config';
 import { authPlugin } from '@app/auth';
 import { currentContext, enterWithContext } from '@app/core';
+import { IDEMPOTENCY_COMPLETION_DECORATOR, idempotencyOnSend } from '@app/idempotency';
 import Fastify, { type FastifyInstance, type FastifyPluginAsync } from 'fastify';
 import { errorHandler, notFoundHandler } from './error-handler.ts';
 import { healthzRoutes } from './healthz.ts';
@@ -41,6 +42,17 @@ export function buildServer(opts?: { routes?: FastifyPluginAsync }): FastifyInst
     }
     next();
   });
+
+  // §12.8: decorated null per Fastify v5 (reference-type defaults are forbidden). The TYPE
+  // augmentation lives in @app/idempotency.
+  app.decorateRequest('idempotency', null);
+  // Server-wide completion (§12.2/§12.7). An immediate no-op unless idempotent() claimed.
+  // NOTE: keyed routes must not add a payload-transforming onSend hook — this one observes
+  // the payload at root scope, and a later transform would make the stored bytes diverge
+  // from the delivered bytes, silently breaking §12.7's byte-identical guarantee. Same class
+  // of constraint as the reply.hijack() ban.
+  app.decorate(IDEMPOTENCY_COMPLETION_DECORATOR, true);
+  app.addHook('onSend', idempotencyOnSend);
 
   void app.register(healthzRoutes);
   if (opts?.routes !== undefined) void app.register(opts.routes);

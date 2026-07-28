@@ -2,5 +2,20 @@
   "name": "@app/idempotency",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts" }
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@app/auth": "*",
+    "@app/config": "*",
+    "@app/core": "*",
+    "@aws-sdk/client-dynamodb": "^3.907.0",
+    "@aws-sdk/lib-dynamodb": "^3.907.0",
+    "@aws-sdk/util-dynamodb": "^3.907.0",
+    "fastify": "^5.10.0"
+  },
+  "devDependencies": {
+    "@app/db": "*",
+    "@app/test-support": "*"
+  }
 }

@@ -268,6 +268,90 @@ Decision procedure, in order:
 - Table/bus creation and `useTestDynamoTable` internals — section-04.
 - Mounting `idempotent()` on real money routes (`/v1/topups` …) — later splits; 01 ships the middleware and its proof, not the routes.
 
+## AS BUILT (post-implementation)
+
+`npm run verify` green: **447 tests** repo-wide, 31 integration in this package across nine
+suites. The M3 gate passes: 50 in-test iterations, each exactly one 200 / one 409 / one row
+written by the handler.
+
+```
+packages/idempotency/src/{store,middleware,index}.ts
+packages/idempotency/test/{m3-race,m3-protocol,release-on-failure,principal-scoping,
+                           ttl,store-unavailable,prehandler-order,
+                           completion-rules,resource-identity}.int.test.ts
+```
+
+§12.2 wiring resolved as the plan directs: `@app/http` imports the real
+`setIdempotencyDisposition`, `buildServer` decorates `idempotency` null and registers the
+completion `onSend`. `release-on-failure`'s TxInDoubt case proves it end to end.
+
+### A reproducible double-spend
+
+The plan's §5.2 rule is "release 409, 429 and 5xx, except TxInDoubt". Implemented literally,
+that reads the decision off a **status code, which carries no information about whether the
+handler's transaction committed**. Reproduced against the real stack with a
+`preSerialization` hook that throws after the handler returned:
+
+```
+first  status: 500 | handler runs: 1
+record after first: GONE (released)
+retry  status: 500 | handler runs: 2      >>> DOUBLE EXECUTION
+```
+
+The ledger would have moved twice. Fixed by narrowing the rule: `onSend` releases only for
+409/429 or a 5xx the error handler explicitly marked `'release'`, and the handler marks
+`'release'` only for `TxRolledBack` and `SerializationFailure` — the two errors *known* to
+have rolled back. Every outcome the §5.2 table names is preserved; an unclassified 5xx now
+retains and logs, which is the direction §6.2 explicitly prefers ("a stuck key is
+recoverable, a double-post is not").
+
+### Two more that later splits would have inherited
+
+- **`path` was the route PATTERN.** `routeOptions.url` is identical for
+  `/wallets/wlt_A/transfers` and `/wallets/wlt_B/transfers` and drops the query string, so the
+  same key and body against a *different wallet* would have been replayed the first wallet's
+  response — a transfer the caller never requested, reported as a 200. Now the resolved
+  `request.url`, which turns it into §5.2's path-mismatch row (422). Invisible to every
+  original test because all test routes were static.
+- **A malformed record fabricated a success.** `existing.statusCode ?? 200` /
+  `existing.response ?? ''` turned a corrupt `completed` record into a 200 with an empty body
+  on a money-moving POST. `toRecord` compounded it — `String(undefined)` yields `"undefined"`
+  and any unrecognized status mapped to `processing`, a silent 48-hour wedge.
+
+### Other fixes
+
+A 2 s deadline on the completion write (a wedged store could hold an already-committed money
+response indefinitely); duplicate `Idempotency-Key` headers rejected (Node joins them with
+`", "`, producing a **different pk** — an intermediary dropping one would execute twice);
+`ConditionalCheckFailedException` matched by name as well as instanceof (a duplicated SDK copy
+would degrade every key conflict from a safe 409 into a 503 outage); `idempotent()` now fails
+loudly if the completion hook is absent rather than wedging keys; `hookTimeout` raised so the
+M3 gate cannot fail on table creation.
+
+### What the original tests were not covering
+
+Deleting the payload guards, or the onSend re-entry guard, passed all seven original suites.
+The §5.2 `SerializationFailure → 503 write_conflict + released` row had no test at all. Two
+new suites close those, plus the 429 branch and the resource-identity case.
+
+Six defences are mutation-checked: the release rule, resource identity, the conditional
+claim, the retain path, the pk namespace, and failing closed on store-unavailable.
+
+### Deviations / accepted
+
+| Decision | Rationale |
+|---|---|
+| §5.2's "release 5xx" narrowed to "release *known-rolled-back* 5xx". | The table frames the decision on status codes. Every named outcome is preserved; only the unclassified 5xx changes, in the direction §6.2 prefers. |
+| `path` is the resolved url, not the route path. | Equally stable for an identical replay, strictly more discriminating. |
+| The completion hook runs at root scope, so a later payload-transforming `onSend` would break §12.7. | Not expressible otherwise in Fastify's encapsulation model. Recorded as a constraint on keyed routes, the same class as the `reply.hijack()` ban. |
+| The `principalId` mismatch branch stays untested. | Unreachable by construction (a different principal gets a different pk); kept as defence-in-depth against a future pk change. |
+
+### Hand-offs discharged from section 08
+
+- The principal fold-in now has an end-to-end proof: `prehandler-order` asserts
+  `current_setting('wallet.principal_id')` inside `withTransaction` equals the authenticated
+  user (§6.1). Deleting `buildServer`'s fold-in fails it.
+
 ## Gate (definition of done for this section)
 
 All seven suites green against the live stack: `m3-protocol` (incl. replay Content-Type), **`m3-race`** (one 200 / one 409 / one execution, in-test ×50, third-request replay), `release-on-failure` (release / retain / stored-4xx via the disposition path), `principal-scoping`, `ttl` (attribute-only), `store-unavailable` (503, handler never ran), `prehandler-order`. Full `npm run verify` (typecheck && lint && test, sequential) green. This discharges DoD 6 (pending section-10's 50-consecutive re-run) and DoD 7 (48 h `ttl`, principal-namespaced `pk`). One commit, stage letter **I** in the message.

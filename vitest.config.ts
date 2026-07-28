@@ -24,6 +24,10 @@ export default defineConfig({
     // ('parallel') would let a consumer's sibling beforeAll read config before that lands
     // and silently bind to the shared table.
     sequence: { hooks: 'list' },
+    // useTestDynamoTable's beforeAll does CreateTable + waitUntilTableExists + TTL + a config
+    // reset; the 10 s default would intermittently fail the M3 gate for reasons unrelated
+    // to M3 during its 50 consecutive invocations.
+    hookTimeout: 60_000,
     // Vitest applies test.env to process.env BEFORE setup files import, and Node's
     // loadEnvFile does not overwrite already-set variables — so this pins the test
     // profile's pool size regardless of what .env says.

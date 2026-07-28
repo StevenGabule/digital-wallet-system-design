@@ -1,22 +1,7 @@
 import { AppError, correlationId, log, toErrorBody, ValidationError } from '@app/core';
-import { SerializationFailure, TxInDoubt } from '@app/db';
+import { SerializationFailure, TxInDoubt, TxRolledBack } from '@app/db';
+import { setIdempotencyDisposition } from '@app/idempotency';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-
-/**
- * §12.8's public shape. `@app/http` cannot import `@app/idempotency` — the package order is
- * `db → {http, auth, outbox} → idempotency`, so the import would be a cycle — hence the
- * structural cast. Section-09's `setIdempotencyDisposition` performs the identical write.
- */
-interface IdempotencyContext {
-  pk: string;
-  requestId: string;
-  disposition?: 'retain' | 'release';
-}
-
-function idempotencyOf(request: FastifyRequest): IdempotencyContext | null {
-  const ctx = (request as unknown as { idempotency?: IdempotencyContext | null }).idempotency;
-  return ctx ?? null;
-}
 
 /** `throw null` / `throw undefined` are legal; property access on them is not. */
 function asRecord(err: unknown): { code?: unknown; statusCode?: unknown; validation?: unknown; validationContext?: unknown } {
@@ -81,9 +66,14 @@ export function errorHandler(err: unknown, request: FastifyRequest, reply: Fasti
   // 1. §12.2 — mark the idempotency key RETAINED before anything else. The commit outcome is
   //    unknown, so the key must never be released for retry. Done even if the reply is
   //    already on the wire: the disposition is what matters, not the body.
+  //    The import direction http → idempotency is legal: idempotency does not import http.
+  //    'release' is marked ONLY for errors that are KNOWN to have rolled back. Everything
+  //    else — including a 5xx raised after the handler's transaction committed — is left
+  //    unmarked, and the completion hook retains rather than releases.
   if (err instanceof TxInDoubt) {
-    const idem = idempotencyOf(request);
-    if (idem !== null) idem.disposition = 'retain';
+    setIdempotencyDisposition(request, 'retain');
+  } else if (err instanceof TxRolledBack || err instanceof SerializationFailure) {
+    setIdempotencyDisposition(request, 'release');
   }
 
   const appError = classify(err);

@@ -17,7 +17,7 @@
     "test": "vitest run",
     "test:unit": "vitest run --project unit",
     "test:int": "vitest run --project integration",
-    "test:m3": "for i in $(seq 1 50); do vitest run packages/idempotency/test/m3-race.int.test.ts || exit 1; done",
+    "test:m3": "for i in $(seq 1 50); do vitest run --project integration packages/idempotency/test/m3-race.int.test.ts || exit 1; done",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "smoke": "node --input-type=module -e \"await import('@app/core')\"",
