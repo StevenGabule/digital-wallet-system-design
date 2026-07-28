@@ -221,6 +221,71 @@ volumes: { pgdata: {}, localstack: {} }
 7. `npm install`; run gates 2–4.
 8. One commit for the whole stage, with the stage letter in the message (e.g. `Stage A: scaffold + Compose stack`).
 
+## AS BUILT (post-implementation)
+
+All four acceptance gates passed:
+
+1. `docker pull localstack/localstack:4.14` — succeeded with no credentials or auth token.
+2. `npm run infra:up` — all four containers reported `Healthy` under `--wait`.
+3. `npm run verify` — green (`tsc --noEmit` clean, `eslint .` clean, vitest exits 0 via
+   `passWithNoTests`).
+4. `node --input-type=module -e "await import('@app/core')"` — ran with no flags, no error.
+   Now permanent as the `smoke` script (see deviations).
+
+Toolchain actually resolved: Node v24.16.0, npm 11.13.0, TypeScript 5.8.x, Vitest 3.2.7,
+ESLint 9.x, `@typescript-eslint/parser` 8.x, `@types/node` ^24.
+
+### Files created
+
+```
+package.json  .npmrc  tsconfig.base.json  tsconfig.json  eslint.config.js
+vitest.config.ts  .env.example  .gitattributes  infra/compose.yaml
+packages/{clock,core,config,db,http,auth,idempotency,outbox,test-support}/
+    package.json + src/index.ts   ("export {};" placeholder)
+services/{api,outbox-publisher}/package.json + src/main.ts
+```
+
+`.gitignore` already existed and already covered `node_modules/` and `.env`; unchanged.
+Service packages are named `@app/service-api` and `@app/service-outbox-publisher` to avoid
+colliding with the `@app/<name>` package namespace.
+
+### Test count
+
+Zero, by design — this stage carries no TDD claim. The two lint fences were instead verified
+by throwaway probe files run through `eslint` directly: a probe using `process.env`,
+`import { env } from 'node:process'`, `const { env } = process` and `isLocal` produced 6
+errors; a probe importing `@app/test-support` both by specifier and by relative path
+produced 2. Probes were deleted, not committed.
+
+### Deviations from the plan (all from code review; see
+`01-foundation/implementation/code_review/section-01-interview.md`)
+
+| Deviation | Rationale |
+|---|---|
+| `verify` is `typecheck && lint && smoke && test`, not the plan's three steps. New `smoke` script re-runs gate 4. | Gate 4 is the load-bearing runtime assumption (workspace-symlinked `.ts` `exports` strip with no flags). Run-once-by-hand meant a regression would surface in section 08, not here. |
+| Added `test:unit` / `test:int` (`vitest run --project <name>`). `test` and `verify` still run both projects, as planned. | Deliverable 6 asks for the two projects so integration can be targeted or excluded; without these scripts that was unimplemented. |
+| Added `.npmrc` with `engine-strict=true`. | `engines` alone is advisory — a Node 22 contributor would install cleanly and fail confusingly at section 04. |
+| `infra/compose.yaml` postgres healthcheck gained `start_period: 5s` (one line off the "use this file exactly" block). | `pg_isready` answers Postgres' temporary init server on first boot; `--wait` can report healthy just before the real server restarts. Rationale comment lives in the file. User-approved. |
+| `tsconfig.base.json` omits `"types"` entirely rather than pinning `["node"]`. | Pinning disables automatic `@types/*` inclusion; sections 03–09 install their own. |
+| ESLint fence 1 gained two `no-restricted-syntax` selectors (`import … from 'node:process'`, `const { env } = process`) beside the `process.env` property ban. | `no-restricted-properties` only matches the member expression; under nodenext the import form is the one a contributor reaches for first, and it also evades a naive `process.env` grep. |
+| ESLint fence 3's pattern group gained `**/test-support/**`. | With `allowImportingTsExtensions` on, a relative import into test-support's source bypassed the specifier-only ban. |
+| Vitest projects collect `packages/*/**/*.test.ts` (not just `test/**`), and unit `exclude` extends `configDefaults.exclude`. | A test written beside its source would otherwise be collected by neither project, and `passWithNoTests: true` would report that as green. |
+| `infra:up` sequences with `{ … ; } && docker compose`, not `;`. | A failed `cp` must not start a stack the app can't reach. |
+
+### Contracts later sections must honour
+
+- **Integration-test naming:** `*.int.test.ts`. Section 09's race suite is therefore
+  `packages/idempotency/test/m3-race.int.test.ts` (the plan wrote `m3-race.test.ts`);
+  `test:m3` already points there.
+- **Connection budget:** 8 Vitest workers × `DB_POOL_MAX=5` = 40, plus the publisher, under
+  `max_connections=200`. Both numbers are named constants in `vitest.config.ts`; change them
+  together.
+- **§12.5 scope:** `packages/test-support/src/**` is *not* on the `process.env` override list.
+  test-support helpers take config as arguments. Revisit only if section 09 proves it
+  impossible.
+- **Inter-package workspace deps** are still undeclared; each consumer section adds its own
+  (`"@app/core": "*"` etc.).
+
 ## What NOT to do
 
 - No `--experimental-strip-types`, `--experimental-transform-types`, or `--preserve-symlinks` in any script, ever.

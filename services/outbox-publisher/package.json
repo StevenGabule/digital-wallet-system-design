@@ -1,0 +1,5 @@
+{
+  "name": "@app/service-outbox-publisher",
+  "private": true,
+  "type": "module"
+}

@@ -1,0 +1,3 @@
+# The migration runner checksums file *bytes* — a CRLF checkout would produce a
+# false MigrationChecksumMismatch (section 05).
+*.sql text eol=lf

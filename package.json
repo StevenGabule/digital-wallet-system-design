@@ -1,0 +1,33 @@
+{
+  "name": "digital-wallet",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "services/*"
+  ],
+  "engines": {
+    "node": ">=24.12"
+  },
+  "scripts": {
+    "infra:up": "{ [ -f .env ] || cp .env.example .env; } && docker compose -f infra/compose.yaml up -d --wait",
+    "infra:down": "docker compose -f infra/compose.yaml down",
+    "infra:bootstrap": "node --env-file=.env infra/bootstrap.ts",
+    "db:migrate": "node --env-file=.env packages/db/src/migrate-cli.ts",
+    "test": "vitest run",
+    "test:unit": "vitest run --project unit",
+    "test:int": "vitest run --project integration",
+    "test:m3": "for i in $(seq 1 50); do vitest run packages/idempotency/test/m3-race.int.test.ts || exit 1; done",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "smoke": "node --input-type=module -e \"await import('@app/core')\"",
+    "verify": "npm run typecheck && npm run lint && npm run smoke && npm run test"
+  },
+  "devDependencies": {
+    "@types/node": "^24.13.3",
+    "@typescript-eslint/parser": "^8.46.0",
+    "eslint": "^9.39.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}

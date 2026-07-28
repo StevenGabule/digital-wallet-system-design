@@ -1,0 +1,31 @@
+{
+  "plugin_root": "/Users/johnpaulgabule/.claude/plugins/cache/piercelamb-plugins/deep-implement/0.2.1",
+  "sections_dir": "/Users/johnpaulgabule/Documents/Project/system-design-projects/digital-wallet-system-design/01-foundation/sections",
+  "target_dir": "/Users/johnpaulgabule/Documents/Project/system-design-projects/digital-wallet-system-design",
+  "state_dir": "/Users/johnpaulgabule/Documents/Project/system-design-projects/digital-wallet-system-design/01-foundation/implementation",
+  "git_root": "/Users/johnpaulgabule/Documents/Project/system-design-projects/digital-wallet-system-design",
+  "commit_style": "simple",
+  "test_command": "uv run pytest",
+  "sections": [
+    "section-01-scaffold",
+    "section-02-clock-core",
+    "section-03-config",
+    "section-04-bootstrap-dynamo",
+    "section-05-db-migrations",
+    "section-06-outbox",
+    "section-07-auth",
+    "section-08-http-api",
+    "section-09-idempotency",
+    "section-10-final-audit"
+  ],
+  "sections_state": {},
+  "pre_commit": {
+    "present": false,
+    "type": "none",
+    "config_file": null,
+    "native_hook": null,
+    "may_modify_files": false,
+    "detected_formatters": []
+  },
+  "created_at": "2026-07-28T17:33:10.061808+00:00"
+}

@@ -1,0 +1,6 @@
+{
+  "name": "@app/outbox",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" }
+}
