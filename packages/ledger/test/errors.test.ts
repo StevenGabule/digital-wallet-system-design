@@ -1,7 +1,9 @@
 import { AppError } from '@app/core';
 import { describe, expect, it } from 'vitest';
 import * as ledger from '../src/index.ts';
-import { LedgerError } from '../src/errors.ts';
+// Imported by name as well as via the namespace: the namespace gives the derivation below
+// something to enumerate, this gives `LedgerError` usable as a type.
+import { LedgerError } from '../src/index.ts';
 
 /**
  * §4.8's codes map **1:1** to §5's HTTP status table. Two guarantees are worth a test rather
@@ -15,8 +17,48 @@ import { LedgerError } from '../src/errors.ts';
  *      message — so a non-AppError here is a 500 with the failure reason erased.
  */
 
-/** Every exported class that is an error constructor, instantiated with plausible args. */
+/**
+ * Constructor arguments for the classes that need them. Everything else is instantiated with
+ * none — which is exactly what makes the coverage check below meaningful.
+ */
+const ARGS: Record<string, readonly unknown[]> = {
+  RefIdAlreadyPostedError: ['ref_0123456789abcdef'],
+  SerializationRetriesExhaustedError: [5],
+  HoldNotFoundError: ['hld_0123456789abcdef'],
+  HoldNotPendingError: ['hld_0123456789abcdef', 'released'],
+  RiskBlockedError: ['velocity'],
+};
+
+type ErrorCtor = new (...args: never[]) => LedgerError;
+
+/**
+ * DERIVED FROM THE MODULE'S EXPORTS, never hand-listed.
+ *
+ * A hand-maintained array is the silent-pass hole this repo has already been bitten by once
+ * (split 01's §6.6 grep test shipped with a guard that a whole scan root could slip past).
+ * The failure mode here is identical: add a 22nd error class, forget to add it to the list,
+ * and every assertion below — including "no code is assigned twice" — quietly stops covering
+ * it. Deriving the list means a new class is covered the moment it is exported, or the
+ * coverage test below fails.
+ */
+function allErrorClasses(): [string, ErrorCtor][] {
+  const found: [string, ErrorCtor][] = [];
+  for (const [name, value] of Object.entries(ledger) as [string, unknown][]) {
+    // The base class is excluded deliberately — it carries no code of its own.
+    if (typeof value !== 'function' || name === 'LedgerError') continue;
+    if ((value as { prototype?: unknown }).prototype instanceof LedgerError) {
+      found.push([name, value as ErrorCtor]);
+    }
+  }
+  return found.sort(([a], [b]) => a.localeCompare(b));
+}
+
 function instantiateAll(): LedgerError[] {
+  return allErrorClasses().map(([name, Ctor]) => new Ctor(...((ARGS[name] ?? []) as never[])));
+}
+
+/** Kept only to prove the derivation above actually finds the classes it should. */
+function handListedSample(): LedgerError[] {
   return [
     new ledger.UnbalancedPostingError(),
     new ledger.InvalidAmountError(),
@@ -44,6 +86,18 @@ function instantiateAll(): LedgerError[] {
 
 describe('§4.8 error set', () => {
   const errors = instantiateAll();
+
+  it('discovers every exported error class', () => {
+    // Guards the derivation itself: a broken filter would find zero classes and every
+    // assertion below would pass vacuously — green, and covering nothing.
+    const found = allErrorClasses().map(([name]) => name);
+    expect(found.length).toBeGreaterThanOrEqual(21);
+    for (const sample of handListedSample()) {
+      expect(found, `${sample.constructor.name} not discovered`).toContain(
+        sample.constructor.name,
+      );
+    }
+  });
 
   it('assigns every code exactly once', () => {
     const codes = errors.map((e) => e.code);

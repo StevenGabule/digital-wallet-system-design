@@ -32,6 +32,20 @@ export interface Tx {
    * bug that split exists to prevent. Without this field the only way to check is
    * `SHOW transaction_isolation` — a round trip on the hottest path in the system, and one
    * that reads like removable overhead to whoever profiles it later.
+   *
+   * PRECISELY: this is the isolation the caller **asked for**, which is what issued the
+   * BEGIN. It is not a reading of `SHOW transaction_isolation`, and the difference shows if
+   * `default_transaction_isolation` is ever raised server-side or per-role: a bare `BEGIN`
+   * would then really be SERIALIZABLE while this still says `read committed`.
+   *
+   * That asymmetry is deliberate and safe. The false direction is impossible — asking for
+   * serializable always issues `BEGIN ISOLATION LEVEL SERIALIZABLE`, so `'serializable'`
+   * here is never a lie. The other way round merely makes `postEntries` refuse a
+   * transaction that would have been acceptable, which is the right way to fail: 02's
+   * guarantee is that the caller *declared* its intent, not that the server happened to be
+   * configured favourably. `isolation.int.test.ts` asserts the field against `SHOW` and will
+   * fail loudly if the server default is ever changed — that failure is information, not a
+   * broken test.
    */
   readonly isolation: IsolationLevel;
   query<R extends QueryResultRow = QueryResultRow>(

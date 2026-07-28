@@ -37,6 +37,36 @@ export const SINGLETON_KINDS = [
   'suspense',
 ] as const;
 
+/**
+ * Compile-time proof that the two lists above partition `AccountKind` exactly.
+ *
+ * Without this, adding a seventh kind to the union compiles fine and silently lands in
+ * neither list — so `chk_accounts_no_overdraft`'s TypeScript counterpart would skip it and a
+ * new customer-facing kind could overdraft. The error surfaces here, at the definition, not
+ * in whichever call site happened to iterate a list.
+ */
+/**
+ * `T extends never` is the constraint that does the work. The obvious spelling —
+ * `const x: [Unpartitioned, Overlapping] = [undefined as never, undefined as never]` — does
+ * NOT work, because `never` is assignable to every type, so it compiles whether or not the
+ * lists actually partition the union. This form fails at the type argument instead.
+ */
+type AssertNever<T extends never> = T;
+
+/** A kind in neither list: `chk_accounts_no_overdraft`'s TS counterpart would skip it. */
+type _EveryKindIsListed = AssertNever<
+  Exclude<AccountKind, (typeof CUSTOMER_FACING_KINDS)[number] | (typeof SINGLETON_KINDS)[number]>
+>;
+
+/** A kind in both: it would be simultaneously overdraft-guarded and allowed to go negative. */
+type _NoKindIsInBothLists = AssertNever<
+  (typeof CUSTOMER_FACING_KINDS)[number] & (typeof SINGLETON_KINDS)[number]
+>;
+
+export function isCustomerFacing(kind: AccountKind): boolean {
+  return (CUSTOMER_FACING_KINDS as readonly AccountKind[]).includes(kind);
+}
+
 export type Direction = 'debit' | 'credit';
 
 /**

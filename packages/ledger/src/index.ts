@@ -36,6 +36,7 @@ export {
   type EntryState,
   type Hold,
   type HoldState,
+  isCustomerFacing,
   type Leg,
   SINGLETON_KINDS,
 } from './types.ts';
