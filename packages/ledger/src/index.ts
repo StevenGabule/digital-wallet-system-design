@@ -37,6 +37,15 @@ export { claimExpiredHolds, placeHold, releaseHold, settleHold } from './holds.t
 export { getAccount, getBalance, openAccount, resumAccount } from './accounts.ts';
 
 export { ledgerRoutes } from './routes.ts';
+export {
+  type DriftRow,
+  ensurePartitionRunway,
+  findDrift,
+  PARTITION_RUNWAY_ALARM_DAYS,
+  partitionRunwayDays,
+  reportPartitionRunway,
+  wholeLedgerSum,
+} from './drift.ts';
 export { mintP2pQr, type P2pQrPayload, verifyP2pQr } from './qr.ts';
 export {
   executeTransfer,
