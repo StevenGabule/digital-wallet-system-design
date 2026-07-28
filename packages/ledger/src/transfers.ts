@@ -1,0 +1,200 @@
+import { type Money, newId, ValidationError } from '@app/core';
+import { query, type Tx, withTransaction } from '@app/db';
+import { enqueueEvent } from '@app/outbox';
+import type { Principal } from '@app/auth';
+import {
+  AmountOutOfRangeError,
+  ForbiddenWalletError,
+  QrAmountMismatchError,
+  RecipientNotFoundError,
+  RiskBlockedError,
+  SelfTransferError,
+} from './errors.ts';
+import { postEntries } from './post-entries.ts';
+import { assessWithDeadline, type RiskGate, type WalletDirectory } from './ports.ts';
+import { verifyP2pQr } from './qr.ts';
+
+/** §5.1: `amountCents` outside [1, 100_000_000] — the $1M v1 cap. */
+const MIN_AMOUNT = 1;
+const MAX_AMOUNT = 100_000_000;
+
+export interface TransferRequest {
+  fromWalletId?: string;
+  toHandle?: string;
+  toPhone?: string;
+  toQr?: string;
+  amountCents: number;
+  currency: string;
+  note?: string;
+}
+
+export interface TransferResult {
+  transferId: string;
+  status: 'completed';
+  amountCents: number;
+  currency: string;
+  newAvailableBalanceCents: number;
+  createdAt: string;
+}
+
+export interface TransferDeps {
+  directory: WalletDirectory;
+  riskGate: RiskGate;
+}
+
+/** Exactly one recipient selector, validated before anything else touches the database. */
+function selectorCount(body: TransferRequest): number {
+  return [body.toHandle, body.toPhone, body.toQr].filter((v) => v !== undefined).length;
+}
+
+/**
+ * The §5.1 flow. Ordered so that everything cheap and everything NETWORKED happens before the
+ * transaction opens — §4.6 rule 1: holding account row locks across a call to another service
+ * converts a slow dependency into ledger-wide lock contention.
+ */
+export async function executeTransfer(
+  principal: Principal,
+  body: TransferRequest,
+  deps: TransferDeps,
+): Promise<TransferResult> {
+  const selectors = selectorCount(body);
+  if (selectors !== 1) {
+    throw new ValidationError('exactly one of toHandle, toPhone or toQr is required', {
+      selectors,
+    });
+  }
+  if (!Number.isSafeInteger(body.amountCents)) {
+    throw new ValidationError('amountCents must be an integer number of cents');
+  }
+  if (body.amountCents < MIN_AMOUNT || body.amountCents > MAX_AMOUNT) {
+    throw new AmountOutOfRangeError({ min: MIN_AMOUNT, max: MAX_AMOUNT });
+  }
+  if (body.note !== undefined && body.note.length > 280) {
+    throw new ValidationError('note must be 280 characters or fewer');
+  }
+
+  // Sender wallet. `fromWalletId` is optional and defaults to the principal's own.
+  const senderRows = await query<{ id: string; owner_id: string; currency: string }>(
+    `SELECT id, owner_id, currency FROM accounts
+      WHERE kind = 'user_wallet' AND owner_id = $1 AND currency = $2`,
+    [principal.userId, body.currency],
+  );
+  const sender = senderRows.rows[0];
+  if (sender === undefined) throw new RecipientNotFoundError();
+  if (body.fromWalletId !== undefined && body.fromWalletId !== sender.id) {
+    // 403, not 404: the caller named a wallet, and the answer is that it is not theirs.
+    throw new ForbiddenWalletError();
+  }
+
+  // Recipient resolution, including QR verification — all outside the transaction.
+  let handle = body.toHandle;
+  let qrAmount: number | undefined;
+  if (body.toQr !== undefined) {
+    const nowRows = await query<{ now: string }>(`SELECT EXTRACT(EPOCH FROM now())::bigint AS now`);
+    // Database clock for the expiry check, per §3.1.
+    const payload = verifyP2pQr(body.toQr, Number(nowRows.rows[0]?.now ?? 0));
+    handle = payload.h;
+    qrAmount = payload.a;
+  }
+  if (qrAmount !== undefined && qrAmount !== body.amountCents) {
+    // The server never silently prefers one over the other: a payment for a different amount
+    // than the one displayed is the whole attack.
+    throw new QrAmountMismatchError();
+  }
+
+  const resolved =
+    handle !== undefined
+      ? await deps.directory.resolveByHandle(handle)
+      : await deps.directory.resolveByPhone(body.toPhone ?? '');
+  if (resolved === null) throw new RecipientNotFoundError();
+  if (resolved.accountId === sender.id) throw new SelfTransferError();
+
+  // §4.6 rule 1: BEFORE the transaction opens, never inside it.
+  const decision = await assessWithDeadline(deps.riskGate, {
+    action: 'p2p_transfer',
+    principal,
+    fromAccountId: sender.id,
+    toAccountId: resolved.accountId,
+    amountCents: body.amountCents as Money,
+    currency: 'USD',
+    idempotencyKey: '',
+    correlationId: '',
+    occurredAt: new Date(),
+  });
+  if (decision.decision === 'block') throw new RiskBlockedError(decision.reason);
+
+  const transferId = newId('txn');
+  const refId = newId('ref');
+
+  return withTransaction(
+    async (tx: Tx) => {
+      const balances = await postEntries(tx, {
+        refId,
+        legs: [
+          { accountId: sender.id, direction: 'debit', amountCents: body.amountCents as Money },
+          {
+            accountId: resolved.accountId,
+            direction: 'credit',
+            amountCents: body.amountCents as Money,
+          },
+        ],
+      });
+
+      const header = await tx.query<{ created_at: Date }>(
+        `INSERT INTO transactions
+           (id, type, status, initiator_id, counterparty_id, amount_cents, currency, ref_id, note)
+         VALUES ($1, 'p2p_transfer', 'completed', $2, $3, $4, $5, $6, $7)
+         RETURNING created_at`,
+        [
+          transferId,
+          principal.userId,
+          resolved.userId,
+          body.amountCents,
+          body.currency,
+          refId,
+          body.note ?? null,
+        ],
+      );
+      const createdAt = header.rows[0]?.created_at;
+      if (createdAt === undefined) throw new Error('executeTransfer: header INSERT returned nothing');
+
+      // The DOMAIN fact, alongside postEntries' mechanical `ledger.posted`. 09's history and
+      // notifications want a user-meaningful event with a transferId, not a leg list.
+      await enqueueEvent(tx, {
+        type: 'transfer.completed',
+        aggregateId: transferId,
+        payload: {
+          transferId,
+          refId,
+          type: 'p2p_transfer',
+          fromAccountId: sender.id,
+          toAccountId: resolved.accountId,
+          initiatorId: principal.userId,
+          counterpartyId: resolved.userId,
+          amountCents: body.amountCents,
+          currency: body.currency,
+          note: body.note ?? null,
+          occurredAt: createdAt.toISOString(),
+        },
+      });
+
+      const post = balances.get(sender.id);
+      const available =
+        post === undefined
+          ? 0n
+          : post.balanceCents + (post.pendingCents < 0n ? post.pendingCents : 0n);
+
+      return {
+        transferId,
+        status: 'completed' as const,
+        amountCents: body.amountCents,
+        currency: body.currency,
+        // A RECEIPT, not a live balance — §5.1. The replay of this response returns this same
+        // number even months later, which is why GET /v1/wallets/me exists.
+        newAvailableBalanceCents: Number(available),
+        createdAt: createdAt.toISOString(),
+      };
+    },
+    { isolation: 'serializable' },
+  );
+}

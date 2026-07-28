@@ -1,0 +1,92 @@
+/**
+ * Thin by mandate (§12.9): wiring and the composition root, nothing else.
+ *
+ * THE RISK GATE IS INJECTED HERE and only here. 02 ships `allowAllRiskGate` so the split is
+ * buildable and testable with no risk service in existence; when 06 lands, it replaces this
+ * one line and NOTHING inside `@app/ledger` changes — no new call site, no new import in the
+ * posting path, no signature change (§4.6).
+ */
+import { disposeConfig, getConfig, initConfig } from '@app/config';
+import { log, newId, runWithContext, startMetricsEmitter } from '@app/core';
+import { closePool, withTransaction } from '@app/db';
+import { buildServer } from '@app/http';
+import { allowAllRiskGate, claimExpiredHolds, ledgerRoutes, releaseHold } from '@app/ledger';
+
+await initConfig();
+const stopMetrics = startMetricsEmitter();
+
+const riskGate = allowAllRiskGate; // ← split 06 swaps exactly this
+const app = buildServer({ routes: ledgerRoutes({ riskGate }) });
+
+const SWEEP_INTERVAL_MS = 30_000;
+
+/**
+ * Safe to run on every instance: `claimExpiredHolds` uses `FOR UPDATE SKIP LOCKED`, so two
+ * sweepers never contend, and `releaseHold`'s own state check under the row lock is the
+ * second net.
+ *
+ * EVERY TICK IS WRAPPED IN `runWithContext`. `releaseHold` reaches `enqueueEvent`, which
+ * reads the correlation id from the ambient context and throws without one — and unlike an
+ * HTTP handler, a background loop has no request to inherit it from. See `@app/ledger`'s
+ * module docstring; this is the obligation split 12's queue consumer inherits too.
+ */
+async function sweepExpiredHolds(): Promise<void> {
+  await runWithContext({ correlationId: newId('req'), requestId: newId('req') }, async () => {
+    const ids = await withTransaction((tx) => claimExpiredHolds(tx), {
+      isolation: 'serializable',
+    });
+    for (const id of ids) {
+      // Each in its OWN transaction, so one poison hold cannot stall the batch behind it.
+      try {
+        await withTransaction((tx) => releaseHold(tx, id, 'expired'), {
+          isolation: 'serializable',
+        });
+      } catch (err) {
+        log.error({ err, holdId: id }, 'expiry sweep failed for hold');
+      }
+    }
+    if (ids.length > 0) log.info({ released: ids.length }, 'expired holds released');
+  });
+}
+
+const sweeper = setInterval(() => {
+  void sweepExpiredHolds().catch((err: unknown) => log.error({ err }, 'expiry sweep tick failed'));
+}, SWEEP_INTERVAL_MS);
+sweeper.unref();
+
+let shuttingDown = false;
+
+async function shutdown(signal: string): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  log.info({ signal }, 'ledger shutting down');
+  clearInterval(sweeper);
+  try {
+    await app.close();
+  } catch (err) {
+    log.error({ err }, 'ledger close failed');
+  } finally {
+    stopMetrics();
+    await closePool().catch((err: unknown) => log.error({ err }, 'pool close failed'));
+    await disposeConfig().catch((err: unknown) => log.error({ err }, 'config dispose failed'));
+  }
+}
+
+try {
+  await app.listen({ port: getConfig().http.port, host: '0.0.0.0' });
+} catch (err) {
+  log.error({ err }, 'ledger failed to listen');
+  clearInterval(sweeper);
+  stopMetrics();
+  await closePool().catch(() => undefined);
+  await disposeConfig().catch(() => undefined);
+  process.exit(1);
+}
+
+for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+  process.on(signal, () => {
+    void shutdown(signal);
+  });
+}
+
+log.info({ port: getConfig().http.port }, 'ledger listening');

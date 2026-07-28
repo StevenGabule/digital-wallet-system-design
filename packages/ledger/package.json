@@ -10,6 +10,9 @@
     "@app/config": "*",
     "@app/core": "*",
     "@app/db": "*",
-    "@app/outbox": "*"
+    "@app/outbox": "*",
+    "@app/http": "*",
+    "@app/idempotency": "*",
+    "fastify": "^5.10.0"
   }
 }

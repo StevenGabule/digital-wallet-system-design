@@ -15,6 +15,7 @@ import { readFileSync } from 'node:fs';
 const MINIMAL: NodeJS.ProcessEnv = {
   DATABASE_URL: 'postgres://wallet:wallet@127.0.0.1:55433/wallet',
   AUTH_JWT_SECRET: 'x'.repeat(32),
+  QR_SIGNING_SECRET: 'x'.repeat(32),
 };
 
 // Every test starts from an uninitialized process: initConfig is memoized, so a leftover

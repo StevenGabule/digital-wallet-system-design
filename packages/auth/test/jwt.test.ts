@@ -7,6 +7,7 @@ import { AUTH_FAILURE_MESSAGE, signToken, verifyToken } from '../src/index.ts';
 const ENV: NodeJS.ProcessEnv = {
   DATABASE_URL: 'postgres://wallet:wallet@127.0.0.1:55433/wallet',
   AUTH_JWT_SECRET: 'test-secret-that-is-at-least-32-chars',
+  QR_SIGNING_SECRET: 'test-secret-that-is-at-least-32-chars',
   AUTH_ISSUER: 'wallet-test',
 };
 

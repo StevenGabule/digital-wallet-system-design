@@ -36,6 +36,8 @@ export interface Config {
   };
   readonly log: { readonly level: 'debug' | 'info' | 'warn' | 'error'; readonly service: string };
   readonly http: { readonly port: number; readonly bodyLimitBytes: number };
+  /** Split 02 §6.8. Signs the P2P QR payload; `secretsmanager://` resolved like the JWT one. */
+  readonly qr: { readonly signingSecret: string };
   readonly redisUrl: string; // declared here, client built by 12
   readonly openSearchUrl: string; // declared here, client built by 09
 }
@@ -160,7 +162,7 @@ async function resolveFromSecretsManager(
 }
 
 /**
- * `AUTH_JWT_SECRET` — today the system's only `*_SECRET` variable — may hold either a
+ * `AUTH_JWT_SECRET` and split 02's `QR_SIGNING_SECRET` may each hold either a
  * literal or a `secretsmanager://<name>` reference. The Compose stack has no Secrets
  * Manager, so local values are literals; naming the reference form now makes the future
  * compliance move a value change rather than a code change. A second `*_SECRET` variable
@@ -247,8 +249,25 @@ export async function buildConfig(
     );
   }
 
+  // Split 02 §6.8. "Signing is not decoration: an unsigned QR is a text field the caller
+  // fills in, and 'scan this code to pay @jane' becomes 'scan this code to pay whoever typed
+  // the code'." Same floor as the JWT secret, and NO default — a QR secret that quietly
+  // falls back to a constant is an unsigned QR wearing a signature.
+  const qrSigningSecret = await resolveSecretValue(
+    str(source, 'QR_SIGNING_SECRET'),
+    region,
+    endpointUrl,
+    options.resolveSecret,
+  );
+  if (qrSigningSecret.length < MIN_JWT_SECRET_LENGTH) {
+    throw new ConfigError(
+      `QR_SIGNING_SECRET must be at least ${MIN_JWT_SECRET_LENGTH} characters, got ${qrSigningSecret.length}`,
+    );
+  }
+
   return deepFreeze({
     ...draft,
+    qr: { signingSecret: qrSigningSecret },
     auth: {
       jwtSecret,
       issuer: str(source, 'AUTH_ISSUER', 'wallet-local'),

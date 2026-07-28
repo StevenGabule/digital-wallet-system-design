@@ -42,6 +42,7 @@ beforeAll(async () => {
   await initConfig({
     DATABASE_URL: 'postgres://wallet:wallet@127.0.0.1:55433/wallet',
     AUTH_JWT_SECRET: 'x'.repeat(32),
+    QR_SIGNING_SECRET: 'x'.repeat(32),
     EVENT_BUS_NAME: 'wallet-events',
   });
 });

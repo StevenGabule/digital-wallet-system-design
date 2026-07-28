@@ -36,6 +36,15 @@ export { claimExpiredHolds, placeHold, releaseHold, settleHold } from './holds.t
 
 export { getAccount, getBalance, openAccount, resumAccount } from './accounts.ts';
 
+export { ledgerRoutes } from './routes.ts';
+export { mintP2pQr, type P2pQrPayload, verifyP2pQr } from './qr.ts';
+export {
+  executeTransfer,
+  type TransferDeps,
+  type TransferRequest,
+  type TransferResult,
+} from './transfers.ts';
+
 export {
   allowAllRiskGate,
   assessWithDeadline,
