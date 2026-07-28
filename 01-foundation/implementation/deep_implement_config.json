@@ -30,6 +30,10 @@
     "section-03-config": {
       "status": "complete",
       "commit_hash": "e11d026"
+    },
+    "section-04-bootstrap-dynamo": {
+      "status": "complete",
+      "commit_hash": "f3810cf"
     }
   },
   "pre_commit": {

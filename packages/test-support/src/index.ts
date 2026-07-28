@@ -10,3 +10,4 @@
  */
 export { disposeConfig, resetConfig } from '@app/config';
 export { useTestDynamoTable } from './dynamo.ts';
+export { type TestDb, useTestSchema } from './use-test-schema.ts';

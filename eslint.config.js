@@ -64,6 +64,14 @@ export default [
       'no-restricted-imports': [
         'error',
         {
+          paths: [
+            {
+              name: '@app/db',
+              importNames: ['setPoolOverride'],
+              message:
+                'setPoolOverride is the test-schema seam — only @app/test-support may use it.',
+            },
+          ],
           patterns: [
             {
               group: ['@app/test-support', '@app/test-support/*', '**/test-support/**'],
@@ -93,6 +101,24 @@ export default [
     files: ['**/*.test.ts', '**/test/**', 'infra/**'],
     rules: {
       'no-restricted-imports': 'off',
+    },
+  },
+  {
+    // test-support IS the sanctioned holder of the test-schema seam; it may not import
+    // itself, so only the setPoolOverride path is lifted here.
+    files: ['packages/test-support/src/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['@app/test-support', '@app/test-support/*'],
+              message: '@app/test-support must not import itself by package specifier.',
+            },
+          ],
+        },
+      ],
     },
   },
 ];

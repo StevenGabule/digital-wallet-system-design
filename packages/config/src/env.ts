@@ -207,7 +207,10 @@ export async function buildConfig(
       idleTimeoutMs: DB_IDLE_TIMEOUT_MS,
       statementTimeoutMs: int(source, 'DB_STATEMENT_TIMEOUT_MS', 5_000),
       idleInTxTimeoutMs: int(source, 'DB_IDLE_IN_TX_TIMEOUT_MS', 10_000),
-      txMaxRetries: int(source, 'DB_TX_MAX_RETRIES', 5),
+      // Minimum 1: a value of 0 would make withTransaction's loop body never execute —
+      // the callback never runs, nothing commits, and the caller gets a 503. A silent no-op
+      // transaction in a money system.
+      txMaxRetries: int(source, 'DB_TX_MAX_RETRIES', 5, 1),
       txRetryBaseMs: int(source, 'DB_TX_RETRY_BASE_MS', 20),
       txRetryCapMs: int(source, 'DB_TX_RETRY_CAP_MS', 500),
     },

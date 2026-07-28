@@ -320,6 +320,116 @@ Roles are **cluster-global**, not schema-scoped — parallel test workers all ru
 | Applied migration edited | checksum mismatch | `MigrationChecksumMismatch`; process does not start |
 | Two processes migrate at once | advisory lock | second waits, finds everything applied |
 
+## AS BUILT (post-implementation)
+
+`npm run verify` green: **270 tests** repo-wide, 61 of them integration in this section's
+scope. `npm run db:migrate` works from the repo root and is idempotent (applied ×3 then
+skipped ×3).
+
+### Files
+
+```
+packages/db/src/{errors,pool,migrate,with-transaction,index}.ts
+packages/db/test/{migrate,migrate-concurrent,with-transaction,serializable-retry,
+                  retry-exhaustion,in-doubt,nesting,pool}.int.test.ts
+infra/migrations/000{1,2,3}_*.sql   infra/migrate.ts
+packages/test-support/src/use-test-schema.ts
+packages/test-support/test/test-schema.int.test.ts
+```
+
+### Three spec corrections forced by the database
+
+Each was verified by running the spec's literal text against `postgres:16` before changing
+anything.
+
+1. **`pg_advisory_lock(4919170001, hashtext(current_schema))` does not exist.**
+   `4919170001` exceeds int4, so the first argument types as bigint and there is no
+   `(bigint, integer)` overload — the spec's line fails at runtime with
+   `function pg_advisory_lock(bigint, integer) does not exist`. Replaced with
+   `hashtext('wallet_migrations')` as the classid: a stable int4 that keeps the two-arg,
+   per-schema intent without a magic number.
+2. **`GRANT USAGE ON SCHEMA CURRENT_SCHEMA` is a syntax error.** `GRANT ON SCHEMA` needs a
+   literal identifier. Wrapped in `EXECUTE format('… %I …', current_schema)`.
+3. **0003's `EXCEPTION WHEN duplicate_object` is insufficient.** A *sequential* re-run does
+   raise 42710, but a *concurrent* `CREATE ROLE` blocks on the winner's uncommitted
+   `pg_authid` tuple and then raises **23505 `unique_violation`** from
+   `pg_authid_rolname_index`. Roles are cluster-global and the advisory lock is keyed
+   per-schema, so parallel workers genuinely race. Guard is now
+   `WHEN duplicate_object OR unique_violation`.
+
+### Two defects found by running, not by reading
+
+- **`SET` leaks on a pooled connection.** The runner's `SET statement_timeout = 0` and its
+  `search_path` rode the connection back into the pool. Consequence: inside any
+  `useTestSchema` suite the session had `statement_timeout = 0`, so
+  `withTransaction`'s 5-second cancellation **silently did not happen** — `pg_sleep(10)`
+  ran to completion. `RESET ALL` on release; a regression test asserts the exact restored
+  value.
+- **A non-existent schema silently falls back to `public`.** `SET search_path TO "typo",
+  public` succeeds — Postgres skips missing entries — so `current_schema()` returns `public`
+  and the migrations create money-adjacent tables in the shared schema while reporting
+  success. This is almost certainly what put an unexplained set of tables in `public`
+  mid-section. `migrate()` now checks `pg_namespace` first.
+
+### Correctness fixes found by review
+
+Detail in `01-foundation/implementation/code_review/section-05-{review,interview}.md`.
+The four that could crash or corrupt:
+
+- **No `error` listener on a checked-out client.** pg-pool removes its idle listener on
+  acquire; a hard socket death with no preceding ErrorMessage is then an unhandled `'error'`
+  event that **takes the process down** — in exactly the scenarios `TxInDoubt` exists for.
+  The in-doubt test passed only because `pg_terminate_backend` sends a FATAL message first.
+  The fix is visibly load-bearing: integration runs now log
+  `postgres client error during transaction`.
+- **`pool.connect()` outside the try** — a pool timeout escaped as a raw driver error, which
+  is neither `TxRolledBack` nor `TxInDoubt`, the two things §12.2 and splits 02/05 branch on.
+- **A `Tx` handle stayed live after its transaction ended**, usable on a connection that now
+  belonged to someone else, in autocommit.
+- **`isSerializationFailure` was checked before the `AppError` passthrough**, so a
+  `ConflictError` carrying a caller-supplied code of `'40001'` would be retried five times
+  and then replaced by `SerializationFailure`.
+
+Also: `DB_TX_MAX_RETRIES=0` was accepted and made the loop body never run (a silent no-op
+transaction); the advisory unlock recomputed its key and could leave a session lock held
+forever; checksums were verified lazily; `useTestSchema` leaked its schema on a partial
+`beforeAll` failure; 0002's id CHECK was laxer than `@app/core`'s Crockford alphabet;
+0001's `correlation_id` had no lower bound.
+
+### The test that was covering nothing
+
+`migrate-concurrent` ran three `migrate()` calls against **one** schema — where the advisory
+lock serializes them completely and only one ever executes 0003. Removing `OR
+unique_violation` left it green. Rewritten to use **three different schemas** (different
+lock keys), which is the only shape that reproduces the race; the same-schema case is kept
+as a second test. Mutation-checked.
+
+Four behaviours are now mutation-checked: the `TxInDoubt` branch, the retry branch, the
+`committing` placement, and the role guard.
+
+### Deviations / decisions
+
+| Decision | Rationale |
+|---|---|
+| `rendezvous(2)` in the serializable test, contrary to the plan's "no sequencing between the calls". | Without it the 40001 is timing-dependent and the test is flaky-green. The alternative the plan forbids more strongly is a sleep. Bounded by a 5 s timeout so a pre-gate failure fails loudly. |
+| A migration that manages its own transaction is rejected, with dollar-quoted bodies stripped before the check. | plpgsql `BEGIN`/`END` false-positives otherwise — 0001 and 0003 both tripped the naive regex. |
+| `setPoolOverride` narrowed to `Pick<PoolConfig,'options'>`, spread *before* the pinned settings, and refuses a second concurrent install. | The seam must not be able to clobber `max`, the timeouts, or the BIGINT safety parser, and two suites binding at once would silently share a schema. |
+| `isConnectionError` keeps substring matching and does not list `08007`/`ECONNABORTED`. | The list covers every case the suite can produce; widening it without a reproducing test is speculative. Recorded as a known edge. |
+| No `connectionTimeoutMillis`. | A black-holed socket can still hang `connect()`/`ROLLBACK`. §4.2 has no knob for it; it belongs with production pool sizing, not this section. |
+| `index.ts` also exports `isConnectionError`. | Additive; the byte-for-byte surface is otherwise exact. |
+
+### Contracts for later sections
+
+- **Section 06:** `enqueueEvent(tx, …)` gets a nominal `Tx` that is invalid outside its
+  transaction. `outbox_events.correlation_id` is `BETWEEN 1 AND 64` — an absent ambient
+  context must be rejected before the INSERT, not written as `''`. `seq` is BIGINT and comes
+  back as a `number` (the OID-20 parser throws rather than losing precision).
+- **Section 08:** `/healthz` uses `query()`; `closePool()` is the shutdown path.
+- **Anyone adding a migration:** four-digit prefix, no `BEGIN`/`COMMIT` in the file, and
+  `CREATE INDEX CONCURRENTLY` is unusable (it cannot run inside the runner's transaction).
+- **Anyone adding a role:** keep 0003's `CREATE ROLE` order fixed — concurrent runners
+  creating roles in different orders deadlock, and the runner has no retry loop.
+
 ## Gate — this section is done when
 
 1. All eight test files above are green against the live Compose stack: `migrate`, `migrate-concurrent`, `with-transaction`, `serializable-retry` (an observed `tx.attempt > 1`), `retry-exhaustion`, `in-doubt` (via the deferred-trigger mechanism), `nesting`, `test-schema` (committed rows visible from an independent pool).

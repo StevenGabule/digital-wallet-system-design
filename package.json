@@ -13,7 +13,7 @@
     "infra:up": "{ [ -f .env ] || cp .env.example .env; } && docker compose -f infra/compose.yaml up -d --wait",
     "infra:down": "docker compose -f infra/compose.yaml down",
     "infra:bootstrap": "node --env-file=.env infra/bootstrap.ts",
-    "db:migrate": "node --env-file=.env packages/db/src/migrate-cli.ts",
+    "db:migrate": "node --env-file=.env infra/migrate.ts",
     "test": "vitest run",
     "test:unit": "vitest run --project unit",
     "test:int": "vitest run --project integration",
