@@ -1,9 +1,9 @@
-import { getConfig } from '@app/config';
+import { getConfig, resetConfigWith } from '@app/config';
 import { ConflictError, log, UnauthenticatedError } from '@app/core';
 import { SerializationFailure, TxInDoubt } from '@app/db';
 import { useTestSchema, useTestServer } from '@app/test-support';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 const LEAKY_MESSAGE = 'secret pg detail: constraint "wallets_pkey"';
 
@@ -76,8 +76,24 @@ const routes: FastifyPluginAsync = async (fastify) => {
 
 
 
+/**
+ * Small enough that an over-limit body fits in ONE socket write.
+ *
+ * At the 1 MiB production default this test was flaky (~1 run in 4, EPIPE): Fastify rejects
+ * on Content-Length and closes the socket while the client is still streaming the megabyte,
+ * so the 413 races the client's remaining write and the response is genuinely unobservable.
+ * The server is behaving correctly; the test was asserting something the transport does not
+ * guarantee. Shrinking the limit exercises the identical Fastify code path deterministically.
+ */
+const SMALL_BODY_LIMIT = 4_096;
+
 describe('the §5.1 error envelope', () => {
   useTestSchema();
+  // Registered BEFORE useTestServer, because hooks run in registration order
+  // (vitest.config.ts pins sequence.hooks: 'list') and buildServer reads bodyLimit at boot.
+  beforeAll(async () => {
+    await resetConfigWith({ HTTP_BODY_LIMIT_BYTES: String(SMALL_BODY_LIMIT) });
+  });
   const server = useTestServer(routes);
 
   it('maps an AppError subclass to its own status and code', async () => {

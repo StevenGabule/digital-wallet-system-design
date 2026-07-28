@@ -227,7 +227,13 @@ export async function buildConfig(
     log: { level: logLevel(source), service: str(source, 'SERVICE_NAME', processName()) },
     http: {
       port: int(source, 'PORT', 3000, 1, 65_535),
-      bodyLimitBytes: HTTP_BODY_LIMIT_BYTES,
+      // Configurable, with the 1 MiB spec value as the default. It became configurable so
+      // the bodyLimit test can use a limit small enough to be exceeded in a single socket
+      // write: at 1 MiB the client is still streaming when Fastify rejects on Content-Length
+      // and closes, and the response races an EPIPE on the client's remaining write. That is
+      // correct server behaviour and a genuinely unobservable 413 — the fix belongs in the
+      // knob, not in a tolerant assertion.
+      bodyLimitBytes: int(source, 'HTTP_BODY_LIMIT_BYTES', HTTP_BODY_LIMIT_BYTES, 1),
     },
     redisUrl: str(source, 'REDIS_URL', 'redis://127.0.0.1:56380'),
     openSearchUrl: str(source, 'OPENSEARCH_URL', 'http://127.0.0.1:59201'),

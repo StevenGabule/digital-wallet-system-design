@@ -32,6 +32,8 @@ export {
   type Queryable,
 } from './chart-of-accounts.ts';
 
+export { claimExpiredHolds, placeHold, releaseHold, settleHold } from './holds.ts';
+
 // `postEntriesUnsorted` is deliberately NOT re-exported: it is the negative control for the
 // deadlock proof and belongs to the concurrency test, not to the public surface.
 export {
