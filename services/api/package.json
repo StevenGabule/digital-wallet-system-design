@@ -1,5 +1,11 @@
 {
   "name": "@app/service-api",
   "private": true,
-  "type": "module"
+  "type": "module",
+  "dependencies": {
+    "@app/config": "*",
+    "@app/core": "*",
+    "@app/db": "*",
+    "@app/http": "*"
+  }
 }

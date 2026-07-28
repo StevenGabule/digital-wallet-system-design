@@ -152,11 +152,15 @@ describe('classification and release discipline on every path', () => {
       options: `-c search_path=${db.schema},public`,
     });
     try {
+      // Handler attached immediately — see the note in in-doubt.int.test.ts.
       const tx = withTransaction(async (t) => {
         const r = await t.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
         pid = r.rows[0]?.pid ?? 0;
         await t.query('SELECT pg_sleep(3)'); // killed mid-callback, long before COMMIT
-      });
+      }).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
       await vi.waitFor(async () => {
         const { rows } = await killer.query<{ state: string }>(
           `SELECT state FROM pg_stat_activity WHERE pid = $1`,
@@ -166,10 +170,7 @@ describe('classification and release discipline on every path', () => {
       });
       await killer.query('SELECT pg_terminate_backend($1)', [pid]);
 
-      const err = await tx.then(
-        () => undefined,
-        (e: unknown) => e,
-      );
+      const err = await tx;
       expect(err).toBeInstanceOf(TxRolledBack);
       expect(err).not.toBeInstanceOf(TxInDoubt);
       expect(checkedOut()).toBe(0);

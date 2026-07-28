@@ -182,6 +182,92 @@ test-support remains dev-only and lint-fenced: importable only from `*.test.ts` 
 - `capturingPublisher`, `drainOutbox`, `waitFor` — section-06. `useTestDynamoTable` — section-04.
 - The DoD 12 downstream-import fixture — section-10 (it registers a route through this `buildServer`).
 
+## AS BUILT (post-implementation)
+
+`npm run verify` green: **416 tests** repo-wide, 22 integration in this section. The service
+was run for real: `/healthz` → `200 {"status":"ok"}` with a minted `x-correlation-id`, an
+unmatched route → the §5.1 envelope with 404, SIGTERM → clean `exit=0`.
+
+```
+packages/http/src/{build-server,request-context,error-handler,healthz,index}.ts
+packages/http/test/{healthz,envelope,context-propagation}.int.test.ts   3 + 16 + 3
+packages/test-support/src/use-test-server.ts    useTestServer, authHeader, idempotencyHeader
+services/api/src/main.ts                        + the start:api script
+```
+
+### The error handler was wrong for an entire family of client errors
+
+Probed over real HTTP before fixing:
+
+| Request | Was | Should be |
+|---|---|---|
+| body over `bodyLimit` | `500 internal_error` | `413 payload_too_large` |
+| malformed JSON | `500 internal_error` | `400 invalid_request` |
+| `throw null` | `500` with Fastify's **own** shape and the text `Cannot read properties of null` | the §5.1 envelope |
+
+The classifier was `validation → AppError → else 500`, but Fastify's framework errors are
+neither and already carry a correct 4xx `statusCode`. Consequences: **the `bodyLimit`
+deliverable had no correct wire behaviour at all**; client garbage polluted the 5xx SLO; and
+a 500 tells a client to retry a request that can never succeed — which, once section 09
+mounts `idempotent()`, becomes pointless key churn. `throw null` was worse still: it crashed
+inside the handler, so Fastify's fallback shipped the one response in the system with no
+`error.code`, no `correlationId`, and an internal message on the wire.
+
+`classify()` now honours a 400–499 `statusCode` with a **fixed** message per status (never
+`err.message`), and guards property access so a non-object throw keeps the envelope.
+
+### Other correctness fixes
+
+- `/healthz` called `getPool()` outside its try, so a config or pool-construction failure
+  answered 500 instead of the contracted 503.
+- `services/api`'s shutdown chain had unhandled rejections (`.finally` after `.catch`, the
+  whole chain `void`-ed): a rejecting `closePool()` would abort the process **mid-drain**,
+  killing the requests it was draining. Two SIGTERMs ran the teardown twice. Signal handlers
+  were also registered *before* `await listen`, so a signal in that window closed a
+  not-yet-listening instance; and an `EADDRINUSE` exited with a bare stack trace.
+- 4xx was logged at `error` level, so a malformed body could page someone.
+- No `reply.sent` guard; the validation message hardcoded "body" though `validationContext`
+  may be params/query/headers; `useTestServer` could leak a listening socket.
+
+### Three of my own tests were not testing what they claimed
+
+- **"logs the real message"** built a fresh logger and logged to it — a test of pino, green
+  even with the handler's log call deleted. Now spies the real singleton through a real
+  request. (It then failed for a second reason: `mockRestore()` also resets `mock.calls`.)
+- **"does not touch the idempotency context"** hit a route that never installed one, so it
+  would have held even if the handler marked `retain` unconditionally.
+- **`correlationId`** was asserted as `toBeTypeOf('string')` — which the literal `'unset'`
+  satisfies, on exactly the responses where it matters most. Now pinned to the echoed header.
+
+### What the ALS test does and does not prove
+
+Mutation-checked: swapping `enterWithContext` for `runWithContext` kills all three cases, so
+the `enterWith`-over-`run` half is real. It does **not** distinguish a non-async `onRequest`
+hook from an async one — `enterWith` propagates out of an awaited hook on Fastify 5, so the
+async variant passes. The sync hook is kept because §12.10 mandates it, and the limit is
+recorded in the test file rather than left as an implied guarantee.
+
+Also documented in `request-context.ts`: `enterWith` mutates the frame rooted at the
+connection, so on a keep-alive socket the store **outlives the request**. Per-request
+correctness holds, but `currentContext()` is only meaningful inside a request — a stale
+`principalId` would be a *wrong* audit attribution, which is worse than a missing one.
+
+Four defences are mutation-checked: framework-4xx classification, the null guard, the
+conditional disposition write, and the ALS mechanism.
+
+### Deferred — hand-offs to section 09
+
+- **The principalId fold-in has no end-to-end proof.** Deleting the preHandler leaves this
+  section green. The honest test needs an authenticated route reading
+  `current_setting('wallet.principal_id')` from inside `withTransaction`; section 09 owns the
+  authenticated chain and `prehandler-order.test.ts`.
+- **`connectionTimeoutMillis`** on the pool — the healthz deadline abandons rather than
+  cancels, so a saturated pool reads as degraded even when Postgres is healthy. Fine for a
+  readiness gate; a liveness probe wired to it would restart-loop under load. Same finding as
+  section 05's; §4.2 has no knob for it.
+- A unit test pinning async-vs-sync `onRequest` would pin a Node-version implementation
+  detail rather than a contract; not added.
+
 ## Gate (definition of done for this section)
 
 `healthz.test.ts` (isolated 503 handling — the closed pool must not poison sibling suites), `envelope.test.ts` (including the 5xx-generic-message and invalid-correlation-id cases), and `context-propagation.test.ts` (context visible in handler, inside `withTransaction`'s callback, and in `onSend`) all green against the live stack. `useTestServer`, `authHeader`, `idempotencyHeader` exported from `@app/test-support`. `npm run verify` (typecheck && lint && test, sequential) green. One commit, stage letter **H** in the message.

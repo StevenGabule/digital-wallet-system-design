@@ -12,3 +12,4 @@ export { disposeConfig, resetConfig } from '@app/config';
 export { useTestDynamoTable } from './dynamo.ts';
 export { type TestDb, useTestSchema } from './use-test-schema.ts';
 export { capturingPublisher, drainOutbox, waitFor } from './outbox.ts';
+export { authHeader, idempotencyHeader, useTestServer } from './use-test-server.ts';

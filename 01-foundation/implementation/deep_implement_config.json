@@ -42,6 +42,10 @@
     "section-06-outbox": {
       "status": "complete",
       "commit_hash": "7fc32ff"
+    },
+    "section-07-auth": {
+      "status": "complete",
+      "commit_hash": "593a756"
     }
   },
   "pre_commit": {

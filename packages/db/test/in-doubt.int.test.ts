@@ -41,6 +41,9 @@ describe('TxInDoubt', () => {
     });
 
     try {
+      // Settled into a value immediately: creating the promise and attaching the handler
+      // only after the polling loop below leaves it briefly unhandled, which Node reports
+      // (PromiseRejectionHandledWarning) and vitest surfaces as a spurious error.
       const tx = withTransaction(async (t) => {
         calls += 1;
         // Capture the exact backend rather than pattern-matching pg_stat_activity: the
@@ -49,7 +52,10 @@ describe('TxInDoubt', () => {
         backendPid = rows[0]?.pid ?? 0;
         await t.query('INSERT INTO slow_commit (id) VALUES (1)');
         // Returning triggers COMMIT; the deferred trigger then sleeps 1 s inside it.
-      });
+      }).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
 
       // Wait until that backend is provably executing COMMIT, then kill it mid-flight.
       const deadline = Date.now() + 5_000;
@@ -66,10 +72,7 @@ describe('TxInDoubt', () => {
 
       await killer.query('SELECT pg_terminate_backend($1)', [backendPid]);
 
-      const err = await tx.then(
-        () => undefined,
-        (e: unknown) => e,
-      );
+      const err = await tx;
 
       expect(err, 'the transaction should not have succeeded').toBeDefined();
       expect(err).toBeInstanceOf(TxInDoubt);
