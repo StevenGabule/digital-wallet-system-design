@@ -1,6 +1,6 @@
 import { disposeClients } from './aws.ts';
 import type { Config } from './env.ts';
-import { clearConfig, initConfig as initConfigWithOptions } from './store.ts';
+import { clearConfig, configSource, initConfig as initConfigWithOptions } from './store.ts';
 
 export type { Config, SecretResolver } from './env.ts';
 export { ConfigError, isSecretRef, parseSecretRef } from './env.ts';
@@ -47,4 +47,19 @@ export async function disposeConfig(): Promise<void> {
 export async function resetConfig(env: NodeJS.ProcessEnv): Promise<Config> {
   await disposeConfig();
   return initConfigWithOptions(env);
+}
+
+/**
+ * Re-initialize with `overrides` merged over the environment the current Config was built
+ * from, without ever handing that environment to the caller.
+ *
+ * This exists for `@app/test-support`, whose `src/**` is lint-banned from `process.env` and
+ * so cannot build `{ ...process.env, IDEMPOTENCY_TABLE: name }` itself. Exporting the
+ * retained source instead would be a lint-clean bypass of the §6.6 fence — and would put
+ * AUTH_JWT_SECRET and DATABASE_URL's credentials in reach of every package.
+ */
+export async function resetConfigWith(overrides: NodeJS.ProcessEnv): Promise<Config> {
+  const merged = { ...configSource(), ...overrides };
+  await disposeConfig();
+  return initConfigWithOptions(merged);
 }

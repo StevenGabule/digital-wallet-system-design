@@ -19,6 +19,14 @@ export default defineConfig({
   test: {
     passWithNoTests: true,
     maxWorkers: MAX_WORKERS,
+    // Hooks registered in the same suite run in registration order, not concurrently.
+    // Helpers like useTestDynamoTable re-point config in their own beforeAll; the default
+    // ('parallel') would let a consumer's sibling beforeAll read config before that lands
+    // and silently bind to the shared table.
+    sequence: { hooks: 'list' },
+    // Vitest applies test.env to process.env BEFORE setup files import, and Node's
+    // loadEnvFile does not overwrite already-set variables — so this pins the test
+    // profile's pool size regardless of what .env says.
     env: { DB_POOL_MAX: TEST_DB_POOL_MAX },
     projects: [
       {
@@ -27,6 +35,9 @@ export default defineConfig({
           name: 'unit',
           include: ALL_TESTS,
           exclude: [...configDefaults.exclude, INTEGRATION_GLOB],
+          // Deliberately NO setupFiles: the unit project must not see .env. Otherwise its
+          // result depends on whether `infra:up` has run, and an initConfig() that should
+          // throw would quietly succeed against the live stack.
         },
       },
       {
@@ -34,6 +45,9 @@ export default defineConfig({
         test: {
           name: 'integration',
           include: [`packages/*/**/${INTEGRATION_GLOB}`, `services/*/**/${INTEGRATION_GLOB}`],
+          // Integration suites need the Compose stack's connection details; services get
+          // the same values via `node --env-file=.env`.
+          setupFiles: ['./test/setup.ts'],
         },
       },
     ],

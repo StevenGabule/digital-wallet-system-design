@@ -122,6 +122,95 @@ Describe-scope helper, same style as the later `useTestSchema`: called at `descr
 
 ---
 
+## AS BUILT (post-implementation)
+
+`npm run verify` green: **219 tests** repo-wide (209 unit + 10 integration).
+`npm run infra:bootstrap` runs end-to-end against the live stack and is safe to re-run
+(verified: exit 0 twice).
+
+### Files
+
+```
+infra/bootstrap.ts                                    bootstrap(), ensureTable (exported)
+packages/test-support/src/dynamo.ts                   useTestDynamoTable
+packages/test-support/src/index.ts                    §4.7 surface, grown
+packages/test-support/test/bootstrap.int.test.ts      4 tests (int)
+packages/test-support/test/dynamo-table.int.test.ts   3 tests (int)
+packages/test-support/test/ensure-table.test.ts       15 tests (unit, recording client)
+packages/config/test/secret-refs.int.test.ts          3 tests (int)
+test/setup.ts                                         loads .env for the integration project
+```
+
+### The section-03 integration point, resolved
+
+The plan (line 113) flagged that `useTestDynamoTable` cannot build
+`{ ...process.env, IDEMPOTENCY_TABLE: name }` because `packages/test-support/src/**` is
+lint-banned from `process.env`, and offered two options. **Chosen: `@app/config` merges
+internally.** A new `resetConfigWith(overrides)` merges over the retained source and returns
+the fresh Config; the retained source itself is never handed to a caller.
+
+The first attempt exported a `configSource()` accessor instead — code review correctly killed
+it: it returns a full copy of the environment including `AUTH_JWT_SECRET` and `DATABASE_URL`'s
+credentials, and ESLint's ban matches only the `process.env` member expression, so it would
+have been a lint-clean, grep-clean bypass of the §6.6 fence for every package in the repo.
+
+### Correctness fixes found by review
+
+Full detail in `01-foundation/implementation/code_review/section-04-{review,interview}.md`.
+The three that would have surfaced as someone else's bug:
+
+1. **A wrong-shaped pre-existing table was adopted silently.** Swallowing
+   `ResourceInUseException` accepted whatever table already existed — and LocalStack persists
+   state in a volume, so a leftover with a composite key or PROVISIONED billing would be
+   taken, "bootstrap complete" logged, exit 0. Section 09's conditional writes would then
+   fail for reasons that look like application bugs. `ensureTable` now verifies the §3.3
+   shape and throws. Confirmed against real LocalStack with a deliberately wrong table.
+2. **The TTL guard checked status but not the attribute name.** TTL enabled on some other
+   attribute passed silently, leaving every idempotency record alive forever with §4.5's
+   48-hour expiry unenforced. All four statuses are now handled.
+3. **`useTestDynamoTable` leaked its table whenever `beforeAll` threw after CreateTable** —
+   one leaked table per failed run, in the very volume the helper exists to keep clean.
+
+Plus: Vitest's default `sequence.hooks` is `'parallel'`, so a section-09 consumer's sibling
+`beforeAll` could have read config before the re-point landed and silently bound to the
+shared table (now pinned to `'list'`); four client-construction sites re-derived
+endpoint+credentials and keyed on both, re-introducing the fail-**open**-to-real-AWS bug
+`clientConfig()` exists to prevent; and root `setupFiles` was loading `.env` into unit
+workers, making unit results depend on whether `infra:up` had run.
+
+### Testing notes worth carrying forward
+
+- **LocalStack does not reproduce the redundant-`UpdateTimeToLive` `ValidationException`**
+  that real DynamoDB raises. Deleting the describe-first guard leaves the integration suite
+  green. That is why `ensure-table.test.ts` exists as a **unit** test with a recording client
+  — mutation-checked: removing the guard fails it.
+- The secret-refs test asserts `AWS_ENDPOINT_URL` is defined *before* acting. Without that,
+  a machine with ambient AWS credentials would reach real Secrets Manager, get
+  `ResourceNotFoundException`, and the test would pass while proving the opposite of
+  "routed via the endpoint".
+- The no-op gate compares `TableId`/`CreationDateTime` rather than counting `ListTables`
+  (capped at 100 names per page).
+
+### Deviations / decisions
+
+| Decision | Rationale |
+|---|---|
+| `resetConfigWith(overrides)` added to `@app/config`; `configSource()` stays internal. | See above — the sanctioned "config merges internally" option. |
+| `ensureTable` is exported from `infra/bootstrap.ts`. | The TTL guard is unobservable through LocalStack; a unit test with a recording client is the only way to pin it. |
+| `test/setup.ts` + `setupFiles` on the **integration project only**. | `npm test` runs `vitest run` with no `--env-file`, so integration suites had no way to reach the stack. The unit project deliberately gets none. |
+| `sequence: { hooks: 'list' }`. | Helpers that re-point config in their own `beforeAll` must land before a consumer's sibling hook reads it. |
+| `@app/test-support` also exports `disposeConfig` (not in §4.7). | Recorded in the index comment for the DoD-2 audit. |
+| A table stuck in `DELETING` still gives an opaque waiter timeout. | Accepted; low frequency, nothing silently wrong. |
+
+### Contracts discharged
+
+- **Section 06** may assume `wallet-events` exists — killing the `FailedEntryCount: 0` false
+  green — and that a wrong-shaped table fails loudly rather than silently.
+- **Section 09** may assume `useTestDynamoTable()` gives a suite-private table with the §3.3
+  shape and TTL on `ttl`, that `getConfig().idempotency.tableName` points at it *inside test
+  bodies*, and that the previous name is restored afterwards. Read the name from the handle,
+  not from a sibling `beforeAll`.
+
 ## Gate (definition of done for this section)
 
 1. `bootstrap.test.ts` *(int)* green: table exists with TTL enabled on `ttl`, bus exists, twice-run is a no-op that throws nothing.

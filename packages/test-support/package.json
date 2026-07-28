@@ -6,6 +6,11 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@app/config": "*"
+    "@app/config": "*",
+    "@aws-sdk/client-dynamodb": "^3.907.0",
+    "vitest": "^3.2.4"
+  },
+  "devDependencies": {
+    "@aws-sdk/client-eventbridge": "^3.907.0"
   }
 }

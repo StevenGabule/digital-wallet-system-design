@@ -1,6 +1,9 @@
 import { type BuildOptions, buildConfig, type Config, ConfigError, realEnv } from './env.ts';
 
 let current: Config | undefined;
+// Retained so callers that cannot read process.env — test-support's src/** is lint-banned
+// from it — can override a single variable without reconstructing the whole environment.
+let lastSource: NodeJS.ProcessEnv | undefined;
 // The in-flight promise is memoized so two concurrent initConfig calls cannot both read the
 // environment and race to install different Configs.
 let pending: Promise<Config> | undefined;
@@ -15,8 +18,14 @@ export async function initConfig(source?: NodeJS.ProcessEnv, options?: BuildOpti
   if (current !== undefined) return current;
   if (pending === undefined) {
     const g = generation;
-    pending = buildConfig(source ?? realEnv(), options).then((c) => {
-      if (g === generation) current = c;
+    const resolved = source ?? realEnv();
+    pending = buildConfig(resolved, options).then((c) => {
+      // Recorded only on success and only for the generation that installs: a failed boot
+      // must not leave a poisoned source behind for the next override to inherit.
+      if (g === generation) {
+        current = c;
+        lastSource = { ...resolved };
+      }
       return c;
     });
   }
@@ -39,8 +48,22 @@ export function getConfig(): Config {
   return current;
 }
 
+/**
+ * The environment the current Config was built from, or the real environment when the
+ * process is uninitialized.
+ *
+ * INTERNAL. Never exported from the package index: it is a full copy of the environment,
+ * including AUTH_JWT_SECRET and DATABASE_URL's credentials, and ESLint's `process.env` ban
+ * only matches the member expression — a public `configSource()` would be a lint-clean,
+ * grep-clean bypass of the §6.6 fence for every package in the repo.
+ */
+export function configSource(): NodeJS.ProcessEnv {
+  return { ...(lastSource ?? realEnv()) };
+}
+
 export function clearConfig(): void {
   current = undefined;
   pending = undefined;
+  lastSource = undefined;
   generation += 1;
 }

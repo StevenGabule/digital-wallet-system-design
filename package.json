@@ -24,6 +24,8 @@
     "verify": "npm run typecheck && npm run lint && npm run smoke && npm run test"
   },
   "devDependencies": {
+    "@aws-sdk/client-dynamodb": "^3.907.0",
+    "@aws-sdk/client-eventbridge": "^3.907.0",
     "@types/node": "^24.13.3",
     "@typescript-eslint/parser": "^8.46.0",
     "eslint": "^9.39.0",
