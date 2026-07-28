@@ -2,5 +2,10 @@
   "name": "@app/core",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts" }
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "pino": "^9.13.1"
+  }
 }

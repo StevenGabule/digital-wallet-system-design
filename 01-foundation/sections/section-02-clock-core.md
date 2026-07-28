@@ -231,6 +231,81 @@ A `metrics` module exported from core: named counters and gauges — `counter(na
 - The named series 01 must be able to emit (later sections register/set them; the module just has to support arbitrary names): `db_pool_wait_ms`, `db_pool_waiting`, `idempotency_complete_failed`, `outbox_poison_total`, `outbox_lag`.
 - Implementation notes: `unref()` the 30 s interval so it never keeps the process alive; expose a way for the test to trigger/observe an emission (an exported flush/emit function or injectable interval — latitude). Emit through the core logger so the line is structured.
 
+## AS BUILT (post-implementation)
+
+`npm run verify` green: `tsc --noEmit` clean, `eslint .` clean, smoke import clean,
+**138 unit tests passing** across 8 files. No Docker stack touched.
+
+### Files
+
+```
+packages/clock/src/index.ts                     Clock, SystemClock, systemClock, TestClock
+packages/clock/test/clock.test.ts                                              6 tests
+packages/core/src/errors.ts                     AppError family, toErrorBody
+packages/core/src/money.ts                      Money, MONEY_MAX/MIN, MoneyError
+packages/core/src/ids.ts                        ID_PREFIXES, newId, isId
+packages/core/src/canonical-json.ts             canonicalJson, sha256Hex, bodyHash
+packages/core/src/context.ts                    RequestContext + AsyncLocalStorage
+packages/core/src/logger.ts                     Logger, createLogger, log, REDACT_PATHS
+packages/core/src/metrics.ts                    counter, gauge, emit/start/snapshot/reset
+packages/core/src/index.ts                      re-exports all of the above
+packages/core/test/{errors,money,ids,canonical-json,context,logger,metrics}.test.ts
+```
+
+`@app/core` gained one dependency: `pino ^9`.
+
+### Correctness fixes found by review (details in
+`01-foundation/implementation/code_review/section-02-{review,interview}.md`)
+
+Three were real defects on money / idempotency paths, reproduced numerically before fixing:
+
+1. **`percentOfBps` returned one cent too many, silently.** `a * bps` exceeds 2^53 inside
+   the legal domain (`950_000_000_001 × 9999`); the IEEE-754 product rounds *up*, and the
+   `/10_000` brings the rounded value back into range so no guard fires. Now computed as
+   `BigInt(a) * BigInt(bps) / 10_000n` — BigInt division already truncates toward zero, so
+   §12.15's negative-amount rule is preserved.
+2. **`allocate` rejected legal input.** Its `a * w` safe-integer guard threw for bps-shaped
+   weights on large amounts — `allocate(MONEY_MAX, [9700, 300])`, an ordinary 97/3 fee
+   split. The whole largest-remainder computation is now BigInt.
+3. **`canonicalJson` recursed unboundedly.** No cycle guard (a self-referencing object threw
+   `RangeError`, which is not an `AppError` and escapes every downstream handler) and no
+   depth cap. Added a `Set` cycle guard and `MAX_CANONICAL_DEPTH = 64`, both throwing
+   `ValidationError`.
+
+Plus: `canonicalJson` switched from a denylist to an **allowlist** (only arrays and objects
+whose prototype is `Object.prototype` or `null`) — `Uint8Array([1,2])` was hashing equal to
+`{0:1,1:2}`, and class instances to the plain object of their fields, in the value that *is*
+the idempotency replay key; `toErrorBody` now fails closed on a malformed `httpStatus`;
+metrics handles resolve their series by name so `resetMetrics()` cannot orphan a
+module-scope handle.
+
+### Deliberate deviations / decisions
+
+| Decision | Rationale |
+|---|---|
+| The five `AppError` subclasses take convenience constructors — `(message, details?, cause?)`, and `ConflictError(code, message, details?, cause?)` — rather than inheriting the arg-object constructor the spec's empty `{}` bodies imply. | Section 09 says *"the fixed-code subclasses like `ValidationError` carry the wrong codes"*, which only holds if the subclasses fix their own code. `cause` added so a wrapped Postgres error has somewhere to go — §12.13 assumes 5xx errors carry causes. |
+| `createLogger` returns `pino.Logger` (still structurally a `Logger`); `log` stays typed as the narrow pinned `Logger`. | Section 03 needs `level` to apply the configured value; section 08 needs a `FastifyBaseLogger`. Both would otherwise need a cast. |
+| `REDACT_PATHS` is exactly the 12 §6.5 paths — no bare top-level aliases. | `*.foo` is one level under the root. A top-level `cardNumber` is therefore *not* redacted; the tests were written to match the pinned list rather than the list widened to match the tests. |
+| The metrics emitter is not auto-started at import. `startMetricsEmitter()` is explicit and returns a stop function that emits the at-shutdown line. | Auto-starting would put a stray timer in every unit test. Services start it. |
+| Extra exports beyond the pinned surface: `ID_PREFIXES`, `GENERIC_5XX_MESSAGE`, `ErrorBody`, `MAX_CANONICAL_DEPTH`, `createLogger`, `LoggerOptions`, `REDACT_PATHS`, `snapshotMetrics`, `resetMetrics`, `emitMetrics`, `startMetricsEmitter`, `METRICS_INTERVAL_MS`, `metrics`, `Counter`, `Gauge`. | The plan permits additional non-conflicting exports. No pinned name was renamed or reordered. |
+
+### Contracts for later sections
+
+- **Section 03:** `createLogger({ level })` returns a `pino.Logger`, so the configured level
+  can be applied. Core must never read `process.env`; `service` is bound by the consumer via
+  `child({ service })`.
+- **Section 08:** `enterWithContext(ctx)` is the §12.10 entry point, tested with **no**
+  enclosing `runWithContext` (the real Fastify non-async `onRequest` shape) and for
+  sibling-scope non-contamination.
+- **Section 08 must verify:** whether pino's default destination flushes synchronously
+  before `process.exit()`. If not, the at-shutdown metrics line — half of §12.3 — is lost.
+  Deliberately left to 08, which owns the shutdown hook.
+- **Sections 05/06:** `resetMetrics()` is test-only but safe to call between tests even when
+  a module-scope handle already exists.
+- **Anyone hashing a body:** `canonicalJson` now *throws* on non-plain objects. Bodies that
+  arrive via `JSON.parse` are unaffected; hand-built payloads containing class instances,
+  typed arrays or `Map`s must be converted first.
+
 ## Gate (definition of done for this section)
 
 - All Stage-B tests above green: `money` (including the negative `percentOfBps` and `allocate` edge cases), `canonical-json` (including every §12.12 case), `ids`, `context`, `logger` (including the depth-2 documentation case), `errors`, `metrics`, `clock`.

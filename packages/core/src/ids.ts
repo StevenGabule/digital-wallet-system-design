@@ -1,0 +1,56 @@
+import { randomBytes } from 'node:crypto';
+
+/**
+ * `usr` is the §12.1 addition to the base spec's union; the `users` table lands in
+ * section 05, the prefix lands here.
+ */
+export const ID_PREFIXES = [
+  'wal',
+  'txn',
+  'acc',
+  'fs',
+  'mer',
+  'dsp',
+  'hld',
+  'sag',
+  'req',
+  'evt',
+  'hw',
+  'usr',
+] as const;
+
+export type IdPrefix = (typeof ID_PREFIXES)[number];
+
+/** Crockford base32, lowercase: no i, l, o or u. */
+const ALPHABET = '0123456789abcdefghjkmnpqrstvwxyz';
+const ID_BYTES = 10; // 80 bits -> exactly 16 base32 characters, no padding
+const ID_LENGTH = 16;
+// Written out rather than interpolated from ALPHABET: a '-', '^' or ']' added to the
+// alphabet later would silently change the character class instead of failing.
+const BODY_RE = /^[0-9abcdefghjkmnpqrstvwxyz]{16}$/;
+
+function encode(bytes: Uint8Array): string {
+  let bits = 0;
+  let value = 0;
+  let out = '';
+  for (const b of bytes) {
+    value = (value << 8) | b;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      out += ALPHABET.charAt((value >>> bits) & 31);
+    }
+  }
+  return out;
+}
+
+export function newId<P extends IdPrefix>(prefix: P): `${P}_${string}` {
+  return `${prefix}_${encode(randomBytes(ID_BYTES))}`;
+}
+
+export function isId<P extends IdPrefix>(prefix: P, v: unknown): v is `${P}_${string}` {
+  if (typeof v !== 'string') return false;
+  const head = `${prefix}_`;
+  if (!v.startsWith(head)) return false;
+  return BODY_RE.test(v.slice(head.length));
+}

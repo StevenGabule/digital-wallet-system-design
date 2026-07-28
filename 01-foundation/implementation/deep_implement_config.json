@@ -18,7 +18,12 @@
     "section-09-idempotency",
     "section-10-final-audit"
   ],
-  "sections_state": {},
+  "sections_state": {
+    "section-01-scaffold": {
+      "status": "complete",
+      "commit_hash": "4085883"
+    }
+  },
   "pre_commit": {
     "present": false,
     "type": "none",
