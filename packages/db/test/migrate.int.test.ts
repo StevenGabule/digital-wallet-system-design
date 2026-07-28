@@ -8,7 +8,18 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closePool, getPool, MigrationChecksumMismatch, migrate } from '../src/index.ts';
 
 const MIGRATIONS_DIR = fileURLToPath(new URL('../../../infra/migrations', import.meta.url));
-const STEMS = ['0001_outbox_events', '0002_users', '0003_roles_grants'];
+
+/**
+ * DERIVED FROM THE DIRECTORY, never hard-coded. These tests are about the runner's
+ * behaviour — numeric ordering, no-op re-runs, checksum recording — not about which
+ * migrations happen to exist today. A literal list turns every later split's first migration
+ * into a spurious failure in 01's suite, which trains people to edit assertions to make
+ * builds pass.
+ */
+const STEMS = readdirSync(MIGRATIONS_DIR)
+  .filter((f) => /^\d{4}_.+\.sql$/.test(f))
+  .sort()
+  .map((f) => f.replace(/\.sql$/, ''));
 
 /**
  * Raw CREATE SCHEMA fixture, deliberately NOT useTestSchema: that helper is built ON the
@@ -38,7 +49,7 @@ describe('migrate() into a fresh schema', () => {
   beforeAll(() => createSchema(schema));
   afterAll(() => dropSchema(schema));
 
-  it('applies 0001-0003 in numeric order and reports them', async () => {
+  it('applies every migration in numeric order and reports them', async () => {
     const result = await migrate({ schema });
     expect(result.applied).toEqual(STEMS);
     expect(result.skipped).toEqual([]);

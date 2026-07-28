@@ -27,6 +27,12 @@
  */
 
 export {
+  CHART_OF_ACCOUNTS,
+  ensureChartOfAccounts,
+  type Queryable,
+} from './chart-of-accounts.ts';
+
+export {
   type Account,
   type AccountKind,
   type AccountStatus,

@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { ID_PREFIXES, type IdPrefix, isId, newId } from '../src/index.ts';
 
+/**
+ * Deliberately a hand-written duplicate of `ID_PREFIXES`, unlike the derived lists elsewhere
+ * in this repo. The union is a cross-split contract — an id prefix is CHECK-enforced in SQL
+ * in at least three splits — so this is a change detector: removing or renaming a prefix must
+ * fail a test, not silently succeed. Deriving it would compare the source to itself and prove
+ * nothing.
+ *
+ * `ref` and `led` are split 02's additions (its §3.1).
+ */
 const ALL: readonly IdPrefix[] = [
   'wal',
   'txn',
@@ -14,6 +23,8 @@ const ALL: readonly IdPrefix[] = [
   'evt',
   'hw',
   'usr',
+  'ref',
+  'led',
 ];
 
 describe('newId / isId', () => {

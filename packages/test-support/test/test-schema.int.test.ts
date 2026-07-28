@@ -1,3 +1,5 @@
+import { readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { getConfig } from '@app/config';
 import { getPool, query } from '@app/db';
 import pg from 'pg';
@@ -65,7 +67,13 @@ describe('useTestSchema', () => {
     expect((await query('SELECT * FROM users')).rows).toHaveLength(0);
     expect((await query('SELECT * FROM outbox_events')).rows).toHaveLength(0);
     const migrations = await query<{ version: string }>('SELECT version FROM schema_migrations');
-    expect(migrations.rows).toHaveLength(3);
+    // Derived: this test is about truncateAll PRESERVING schema_migrations, not about how
+    // many migrations exist. A literal count makes every later split's first migration a
+    // spurious failure here.
+    const expected = readdirSync(
+      fileURLToPath(new URL('../../../infra/migrations', import.meta.url)),
+    ).filter((f) => /^\d{4}_.+\.sql$/.test(f)).length;
+    expect(migrations.rows).toHaveLength(expected);
   });
 
   it('afterEach truncation means the previous test left nothing behind', async () => {

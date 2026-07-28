@@ -1,11 +1,18 @@
 import { randomBytes } from 'node:crypto';
+import { readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { initConfig } from '@app/config';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closePool, getPool, migrate } from '../src/index.ts';
 
 const schemas = Array.from({ length: 3 }, () => `migc_${randomBytes(4).toString('hex')}`);
 const sameSchema = `migs_${randomBytes(4).toString('hex')}`;
-const ALL = ['0001_outbox_events', '0002_users', '0003_roles_grants'];
+
+/** Derived, not hard-coded — see the note in migrate.int.test.ts. */
+const ALL = readdirSync(fileURLToPath(new URL('../../../infra/migrations', import.meta.url)))
+  .filter((f) => /^\d{4}_.+\.sql$/.test(f))
+  .sort()
+  .map((f) => f.replace(/\.sql$/, ''));
 
 beforeAll(async () => {
   await initConfig();

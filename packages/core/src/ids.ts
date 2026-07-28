@@ -3,6 +3,12 @@ import { randomBytes } from 'node:crypto';
 /**
  * `usr` is the §12.1 addition to the base spec's union; the `users` table lands in
  * section 05, the prefix lands here.
+ *
+ * `ref` and `led` are split 02's (its spec §3.1 names `ref_*` and `led_*` as ids "generated
+ * by 01's ID helper", but the original union omitted both). `ref_` is the caller-chosen
+ * causality key a posting is keyed on and `led_` is a ledger entry; both are CHECK-enforced
+ * by `ledger_entries`, so the prefix has to exist here or every posting hand-rolls its ids
+ * and the shared grammar stops being shared.
  */
 export const ID_PREFIXES = [
   'wal',
@@ -17,6 +23,8 @@ export const ID_PREFIXES = [
   'evt',
   'hw',
   'usr',
+  'ref',
+  'led',
 ] as const;
 
 export type IdPrefix = (typeof ID_PREFIXES)[number];
