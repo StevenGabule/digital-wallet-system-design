@@ -114,7 +114,11 @@ export async function withTransaction<T>(fn: (tx: Tx) => Promise<T>, opts?: TxOp
     const release = (err?: Error): void => {
       if (released) return;
       released = true;
-      client.removeListener('error', onClientError);
+      // Detach ONLY on the healthy path, where the client goes back into the pool and a
+      // stale listener would accumulate across reuses. On the destroy path the client is
+      // discarded, and a trailing socket 'error' still needs a handler — removing it there
+      // reopens exactly the unhandled-'error' window this listener exists to close.
+      if (err === undefined) client.removeListener('error', onClientError);
       client.release(err);
     };
 

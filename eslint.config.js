@@ -71,6 +71,12 @@ export default [
               message:
                 'setPoolOverride is the test-schema seam — only @app/test-support may use it.',
             },
+            {
+              name: '@app/outbox',
+              importNames: ['setPublisher'],
+              message:
+                'setPublisher is the publisher test seam — only @app/test-support may use it.',
+            },
           ],
           patterns: [
             {

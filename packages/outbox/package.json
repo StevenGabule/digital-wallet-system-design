@@ -2,5 +2,13 @@
   "name": "@app/outbox",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts" }
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@app/config": "*",
+    "@app/core": "*",
+    "@app/db": "*",
+    "@aws-sdk/client-eventbridge": "^3.907.0"
+  }
 }

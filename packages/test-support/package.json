@@ -8,6 +8,7 @@
   "dependencies": {
     "@app/config": "*",
     "@app/db": "*",
+    "@app/outbox": "*",
     "@aws-sdk/client-dynamodb": "^3.907.0",
     "pg": "*",
     "vitest": "^3.2.4"

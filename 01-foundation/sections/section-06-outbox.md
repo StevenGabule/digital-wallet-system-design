@@ -244,6 +244,98 @@ Modify: `packages/outbox/package.json` / `packages/test-support/package.json` wo
 - Integration isolation is schema-per-suite via `useTestSchema` with real commits; connection budget: workers × test `DB_POOL_MAX` + publisher < 200 (`max_connections=200` on the Compose Postgres).
 - Never assert LocalStack-side delivery for chunking/partial-failure behavior — LocalStack fakes both; that's what the unit tests are for.
 
+## AS BUILT (post-implementation)
+
+`npm run verify` green: **320 tests** repo-wide, no unhandled errors. The service was started
+for real and sent SIGTERM: it drained and exited 0.
+
+### Files
+
+```
+packages/outbox/src/{types,enqueue,publisher,repo,index}.ts
+packages/outbox/test/{enqueue,publisher-tick,publisher-concurrent,at-least-once,
+                      run-publisher,tick-semantics}.int.test.ts
+packages/outbox/test/partial-batch.test.ts        the one named mock exception
+packages/outbox/test/tx-nominal.type-test.ts      compile fixture
+packages/test-support/src/outbox.ts               capturingPublisher, drainOutbox, waitFor
+services/outbox-publisher/src/main.ts
+```
+
+Root script added: `start:outbox-publisher`. Without it the service could not be run at all —
+`initConfig()` reads `process.env` and there was no `--env-file=.env` launch path.
+
+### Validate-first had four holes, and each one did exactly what it exists to prevent
+
+`isPlainObject` guarded the JS shape, but the database validates the **serialization**. Run
+against the real stack, all four produced an opaque `TxRolledBack` (500) instead of a 400:
+
+| Payload | Why it got through JS, why the DB rejected it |
+|---|---|
+| `{ toJSON: () => 5 }` | a plain object that serializes to `5` → trips `jsonb_typeof = 'object'` |
+| `{ n: 'a\0b' }` | jsonb: *unsupported Unicode escape sequence* |
+| `{ n: '\uD800' }` | jsonb: *Unicode low surrogate must follow a high surrogate* |
+| `{ n: 1n }` | `JSON.stringify` throws a bare `TypeError`, not an `AppError` → wrapped as 500 |
+
+Validation now runs on the serialized string, `JSON.stringify` is wrapped, and a 240 KB bound
+was added — an oversized payload would otherwise commit, be rejected ten times, and vanish as
+poison.
+
+### Correctness fixes found by review
+
+Detail in `01-foundation/implementation/code_review/section-06-{review,interview}.md`.
+
+- **`sleep` leaked one AbortSignal listener per tick, forever.** `addEventListener('abort',
+  …, { once: true })` is removed only when abort *fires*. Measured: 16 listeners in 400 ms at
+  a 20 ms interval — ~432k/day at the real 200 ms poll, on the single long-lived signal in
+  the only daemon here. Now `node:timers/promises`.
+- **`outbox_lag` was permanently poisoned by poison events.** Poison rows are never published
+  and never swept, so the first one pinned `min(created_at)` forever. Measured before the
+  fix: one aged poison row reported a lag of 3,600,001 ms with a fresh live row present. The
+  lag query now filters `attempts < maxAttempts`.
+- **The mark UPDATE trusted the publisher's return value verbatim** — an id outside the batch
+  would stamp `published_at` on an event that was never published. `accepted` is now
+  intersected with the claimed set, and both post-publish UPDATEs are scoped to
+  `claimed_by = $claimer AND published_at IS NULL` so a slow publish cannot clobber a
+  reclaim.
+- **`outbox_poison_total` never fired for the plan's own primary poison scenario** (a
+  crash-looping publisher that dies after the claim commits, before any publish), because it
+  was derived from in-process state. It is now a database-derived gauge sampled with the lag,
+  and both series register eagerly so a dashboard can distinguish "zero" from "not running".
+- A throw mid-chunk discarded every earlier chunk's accepted ids — safe under at-least-once,
+  but it redelivered up to 90 already-published events and burned an attempt on each.
+- `setPublisher` had no lint fence while its exact analogue `setPoolOverride` did.
+- `drainOutbox` was unbounded and would hang a suite rather than fail it.
+
+### The SKIP LOCKED test that actually discriminates
+
+`publisher-concurrent` proves the safety property (no double-claim, full coverage) but
+**cannot** distinguish `SKIP LOCKED` from a plain `FOR UPDATE` — without it the ticks simply
+serialize on the row locks and still produce disjoint sets. The comment was corrected to say
+so, and `tick-semantics.int.test.ts` adds the test that does discriminate: hold an explicit
+`FOR UPDATE` on the first rows from a second connection, then assert the tick promptly claims
+the rows *behind* them. Mutation-checked — without `SKIP LOCKED` it fails with
+`canceling statement due to statement timeout`.
+
+Five behaviours are mutation-checked: the listener leak, the lag poison filter, `SKIP
+LOCKED`, the accepted-set intersection, and the `Tx` nominal brand.
+
+### Deviations / accepted
+
+| Decision | Rationale |
+|---|---|
+| Rejected entries record a **generic** `last_error`; the per-entry `ErrorCode`/`ErrorMessage` goes to the log with its `eventId`. | The plan asks for per-entry reasons on the row *and* pins `EventPublisher.publish(): Promise<readonly string[]>`, which cannot carry them. The pinned signature wins — twelve later splits were specced against it. Widening the interface is the fix if a split needs it on the row. |
+| Poison rows are never deleted and accumulate in the `published_at IS NULL` partial index. | Deleting undelivered events is not this section's call. The acute problem — a permanently degraded lag signal — is fixed; an admin requeue/purge path belongs with split 13. |
+| The client `error` listener is detached only on the **healthy** release path. | Detaching on the destroy path reopened the unhandled-`'error'` window the listener exists to close (vitest surfaced it). On the destroy path the client is discarded, so a retained listener costs nothing. |
+
+### Contracts for later sections
+
+- `enqueueEvent(tx, …)` is the only way to produce an event, and the compiler enforces it.
+- Payloads must serialize to a JSON object under 240 KB with no NUL bytes or unpaired
+  surrogates; violations are a clean `ValidationError`, never a rolled-back ledger write.
+- `eventSeq` is insertion-ordered **with gaps and NOT monotonic in delivery order**; it is a
+  per-aggregate version only when the producer holds the aggregate's row lock.
+- `outbox_lag` and `outbox_poison_total` are gauges sampled every 10th tick from the database.
+
 ## Gate (definition of done for this section)
 
 All six test files green under `npm run verify` (typecheck, lint, test — the compile fixture gates via typecheck): `enqueue.test.ts`, `publisher-tick.test.ts`, `publisher-concurrent.test.ts`, `at-least-once.test.ts` (reclaim suites under `OUTBOX_CLAIM_TIMEOUT_MS=100` via `resetConfig`), `partial-batch.test.ts` + chunking, `tx-nominal.type-test.ts`. One commit for the stage, stage letter (F) in the message.

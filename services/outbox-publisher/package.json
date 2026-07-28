@@ -1,5 +1,10 @@
 {
   "name": "@app/service-outbox-publisher",
   "private": true,
-  "type": "module"
+  "type": "module",
+  "dependencies": {
+    "@app/config": "*",
+    "@app/core": "*",
+    "@app/outbox": "*"
+  }
 }

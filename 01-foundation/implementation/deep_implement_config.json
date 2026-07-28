@@ -34,6 +34,10 @@
     "section-04-bootstrap-dynamo": {
       "status": "complete",
       "commit_hash": "f3810cf"
+    },
+    "section-05-db-migrations": {
+      "status": "complete",
+      "commit_hash": "f04742f"
     }
   },
   "pre_commit": {
