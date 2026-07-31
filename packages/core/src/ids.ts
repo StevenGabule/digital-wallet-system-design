@@ -41,6 +41,12 @@ export const ID_PREFIXES = [
   // Split 09: statement jobs, reindex jobs.
   'stm',
   'rix',
+  // Split 10: reversal requests, freezes, suspense positions, evidence, agents.
+  'rvr',
+  'frz',
+  'spn',
+  'evd',
+  'agt',
 ] as const;
 
 export type IdPrefix = (typeof ID_PREFIXES)[number];

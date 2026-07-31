@@ -53,10 +53,17 @@ describe('the SCOPES registry (§12.1/R12)', () => {
     'funding_sources:read',
     'funding_sources:write',
     'support:funding_sources:read',
+    // Split 10 (§6.10): re-pinned per decision.
+    'support:dispute:read',
+    'support:dispute:write',
+    'support:freeze:write',
+    'support:reversal:request',
+    'support:reversal:approve',
+    'support:audit:read',
   ];
 
-  it('contains exactly the fifteen seeded scopes', () => {
-    expect(Object.keys(SCOPES)).toHaveLength(15);
+  it('contains exactly the twenty-one seeded scopes', () => {
+    expect(Object.keys(SCOPES)).toHaveLength(21);
     expect(Object.keys(SCOPES).sort()).toEqual([...SEEDED].sort());
   });
 
@@ -73,7 +80,7 @@ describe('the SCOPES registry (§12.1/R12)', () => {
     expect(() => {
       (SCOPES as unknown as Record<string, string>)['forged:scope'] = 'nope';
     }).toThrow();
-    expect(Object.keys(SCOPES)).toHaveLength(15);
+    expect(Object.keys(SCOPES)).toHaveLength(21);
   });
 });
 

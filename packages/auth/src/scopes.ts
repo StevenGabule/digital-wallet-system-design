@@ -26,6 +26,13 @@ export const SCOPES = Object.freeze({
   'funding_sources:read': 'list and fetch own funding sources',
   'funding_sources:write': 'link, verify and unlink funding sources',
   'support:funding_sources:read': 'read funding sources incl unlinked, masked',
+  // Split 10 (§6.10): disputes, freezes, reversals, and the audit read, held separately.
+  'support:dispute:read': 'read disputes, evidence, transitions, as-of ledger',
+  'support:dispute:write': 'assign, transition, attach evidence, represent',
+  'support:freeze:write': 'freeze and release accounts',
+  'support:reversal:request': 'create reversal requests, list suspense',
+  'support:reversal:approve': 'approve or reject reversal requests',
+  'support:audit:read': 'read the immutable audit store',
 } as const);
 
 export type Scope = keyof typeof SCOPES;

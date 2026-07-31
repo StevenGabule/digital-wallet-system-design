@@ -1,0 +1,19 @@
+{
+  "name": "@app/support-ops",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@app/auth": "*",
+    "@app/config": "*",
+    "@app/core": "*",
+    "@app/db": "*",
+    "@app/ledger": "*",
+    "@app/outbox": "*",
+    "@aws-sdk/client-s3": "^3.907.0",
+    "@aws-sdk/s3-request-presigner": "^3.907.0",
+    "fastify": "^5.10.0"
+  }
+}

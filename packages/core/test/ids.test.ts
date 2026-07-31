@@ -41,6 +41,12 @@ const ALL: readonly IdPrefix[] = [
   // Split 09.
   'stm',
   'rix',
+  // Split 10.
+  'rvr',
+  'frz',
+  'spn',
+  'evd',
+  'agt',
 ];
 
 describe('newId / isId', () => {
