@@ -186,7 +186,11 @@ export function merchantPaymentRoutes(deps: MerchantRoutesDeps): FastifyPluginAs
           state: intent.state,
           amountCents: Number(intent.amount_cents),
           holdId: intent.hold_id,
-          newAvailableBalanceCents: await payerAvailable(intent.payer_user_id),
+          // The payer's remaining balance is the PAYER's to see — a merchant confirming
+          // with a cpm token gets the payment result, never the customer's balance.
+          ...(cpmJti === undefined
+            ? { newAvailableBalanceCents: await payerAvailable(intent.payer_user_id) }
+            : {}),
         });
       },
     );
@@ -331,7 +335,10 @@ export function merchantPaymentRoutes(deps: MerchantRoutesDeps): FastifyPluginAs
           amountCents: Number(intent.amount_cents),
           feeCents: Number(intent.fee_cents),
           merchantDisplayName: merchantName,
-          newAvailableBalanceCents: await payerAvailable(intent.payer_user_id),
+          // Same rule as confirm: merchant-scans-customer never sees the payer's balance.
+          ...(body.customerToken === undefined
+            ? { newAvailableBalanceCents: await payerAvailable(intent.payer_user_id) }
+            : {}),
           createdAt: intent.created_at.toISOString(),
         });
       },
