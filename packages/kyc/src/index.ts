@@ -20,6 +20,27 @@ export {
   sweepAbandonedUploads,
 } from './documents.ts';
 export { ensureKycDocsBucket, ensureKycKmsKey, ensureKycResources } from './bootstrap.ts';
+export { LogKycProvider, SimulatedKycProvider, type KycScript, type SimulatedKycProviderControl } from './providers.ts';
+export {
+  LogSanctionsScreener,
+  SimulatedSanctionsScreener,
+  type SimulatedSanctionsScreenerControl,
+} from './screeners.ts';
+export {
+  applyProviderVerdict,
+  assertSubjectExists,
+  createVerdictPoller,
+  submitApplication,
+  type KycDeps,
+} from './application.ts';
+export { decideReview, listOpenReviews, rescreenBatch, type ReviewRow } from './reviews.ts';
+export {
+  insertScreeningRow,
+  openAmlCase,
+  openReview,
+  type ReviewKind,
+  type ScreeningRowInput,
+} from './evidence.ts';
 export {
   openProfile,
   reinstateSubject,

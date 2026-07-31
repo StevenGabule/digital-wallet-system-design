@@ -16,7 +16,7 @@ import { submitCip, submitKyb } from '../src/cip.ts';
 import { ensureKycKmsKey } from '../src/bootstrap.ts';
 import { DuplicateGovernmentIdError, EncryptionUnavailableError } from '../src/errors.ts';
 import type { CipPerson } from '../src/types.ts';
-import { ctx, seedProfile } from './helpers.ts';
+import { ctx, person, seedProfile } from './helpers.ts';
 
 const db = useTestSchema();
 
@@ -24,24 +24,6 @@ beforeAll(async () => {
   await ensureKycKmsKey();
 });
 
-export function person(overrides: Partial<CipPerson> = {}): CipPerson {
-  return {
-    legalFirstName: 'Jane',
-    legalLastName: 'Doe',
-    dateOfBirth: '1990-01-15',
-    address: {
-      line1: '1 Main St',
-      city: 'Springfield',
-      region: 'IL',
-      postalCode: '62701',
-      country: 'US',
-    },
-    governmentId: { type: 'ssn', value: `123-45-${Math.floor(Math.random() * 9000) + 1000}`, issuingCountry: 'US' },
-    phone: '+15550001111',
-    email: 'jane@example.com',
-    ...overrides,
-  };
-}
 
 describe('envelope encryption', () => {
   it('round-trips, and the ciphertext does not contain the plaintext', async () => {

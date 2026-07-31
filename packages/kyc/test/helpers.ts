@@ -1,6 +1,53 @@
 import { newId, runWithContext } from '@app/core';
 import type { TestDb } from '@app/test-support';
-import type { KycStatus, KycSubjectType } from '../src/types.ts';
+import type { CipPerson, KycStatus, KycSubjectType } from '../src/types.ts';
+
+export function person(overrides: Partial<CipPerson> = {}): CipPerson {
+  return {
+    legalFirstName: 'Jane',
+    legalLastName: 'Doe',
+    dateOfBirth: '1990-01-15',
+    address: {
+      line1: '1 Main St',
+      city: 'Springfield',
+      region: 'IL',
+      postalCode: '62701',
+      country: 'US',
+    },
+    governmentId: {
+      type: 'ssn',
+      value: `${Math.floor(Math.random() * 900) + 100}-45-${Math.floor(Math.random() * 9000) + 1000}`,
+      issuingCountry: 'US',
+    },
+    phone: '+15550001111',
+    email: 'jane@example.com',
+    ...overrides,
+  };
+}
+
+/** The shape every coded AppError shares, for assertion narrowing in tests. */
+export interface ConflictLike {
+  code: string;
+  httpStatus: number;
+}
+
+/**
+ * Directly seed a satisfying uploaded-document set (passport + selfie), bypassing S3 —
+ * the presigned-POST path has its own suite; application tests only need the requirement
+ * satisfied.
+ */
+export async function seedUploadedDocs(db: TestDb, subjectId: string, attempt = 1): Promise<void> {
+  for (const docType of ['passport', 'selfie'] as const) {
+    const id = newId('kyd');
+    await db.pool.query(
+      `INSERT INTO kyc_documents
+         (id, subject_id, attempt, doc_type, state, s3_bucket, s3_key, content_type,
+          byte_size, sha256, upload_expires_at, uploaded_at)
+       VALUES ($1, $2, $3, $4, 'uploaded', 'test-bucket', $1, 'image/png', 16, $5, now(), now())`,
+      [id, subjectId, attempt, docType, Buffer.alloc(32, 3)],
+    );
+  }
+}
 
 /** Seed a profile at an arbitrary status, satisfying every CHECK on the way. */
 export async function seedProfile(
