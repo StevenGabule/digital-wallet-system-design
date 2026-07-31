@@ -241,10 +241,12 @@ export class ForbiddenWalletError extends LedgerError {
 export class RiskBlockedError extends LedgerError {
   constructor(reason?: string) {
     super({
-      code: 'risk_blocked',
+      // Split 06's call contract 4 (binding on 02): the gate's reason IS the error code —
+      // its vocabulary is closed (§6.1/§6.6), so clients can branch on it. `risk_blocked`
+      // remains the fallback for a reasonless block.
+      code: reason ?? 'risk_blocked',
       httpStatus: 403,
       message: 'this transfer was blocked',
-      ...(reason !== undefined ? { details: { reason } } : {}),
     });
   }
 }

@@ -6,18 +6,23 @@
  * one line and NOTHING inside `@app/ledger` changes — no new call site, no new import in the
  * posting path, no signature change (§4.6).
  */
-import { disposeConfig, getConfig, initConfig } from '@app/config';
+import { disposeConfig, getConfig, initConfig, redis } from '@app/config';
 import { log, newId, runWithContext, startMetricsEmitter } from '@app/core';
 import { systemClock } from '@app/clock';
 import { closePool, withTransaction } from '@app/db';
 import { buildServer } from '@app/http';
-import { allowAllRiskGate, claimExpiredHolds, ledgerRoutes, releaseHold } from '@app/ledger';
+import { claimExpiredHolds, ledgerRoutes, releaseHold } from '@app/ledger';
 import { p2pIdentityGate, screenerFromConfig } from '@app/kyc';
+import { createRiskGate, createRuleConfigCache } from '@app/risk';
 
 await initConfig();
 const stopMetrics = startMetricsEmitter();
 
-const riskGate = allowAllRiskGate; // ← split 06 swaps exactly this
+// Split 06: the real rules gate replaces 02's allow-all — the one-line swap the seam
+// promised. Boot fails closed on an empty rule table (§6.7).
+const ruleConfig = createRuleConfigCache();
+await ruleConfig.start();
+const riskGate = createRiskGate({ redis: redis(), config: ruleConfig, clock: systemClock });
 // Split 03's real identity gate, replacing the allow-all it shipped against (plan D3).
 const identityGate = p2pIdentityGate({ screener: screenerFromConfig(), clock: systemClock });
 const app = buildServer({ routes: ledgerRoutes({ riskGate, identityGate }) });
@@ -65,6 +70,7 @@ async function shutdown(signal: string): Promise<void> {
   shuttingDown = true;
   log.info({ signal }, 'ledger shutting down');
   clearInterval(sweeper);
+  ruleConfig.stop();
   try {
     await app.close();
   } catch (err) {

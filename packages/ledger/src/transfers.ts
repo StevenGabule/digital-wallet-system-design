@@ -1,4 +1,4 @@
-import { type Money, newId, ValidationError } from '@app/core';
+import { correlationId, type Money, newId, ValidationError } from '@app/core';
 import { query, type Tx, withTransaction } from '@app/db';
 import { enqueueEvent } from '@app/outbox';
 import type { Principal } from '@app/auth';
@@ -58,10 +58,17 @@ function selectorCount(body: TransferRequest): number {
  * transaction opens — §4.6 rule 1: holding account row locks across a call to another service
  * converts a slow dependency into ledger-wide lock contention.
  */
+export interface TransferClientFacts {
+  idempotencyKey?: string;
+  deviceId?: string;
+  ip?: string;
+}
+
 export async function executeTransfer(
   principal: Principal,
   body: TransferRequest,
   deps: TransferDeps,
+  client: TransferClientFacts = {},
 ): Promise<TransferResult> {
   const selectors = selectorCount(body);
   if (selectors !== 1) {
@@ -135,9 +142,13 @@ export async function executeTransfer(
     toAccountId: resolved.accountId,
     amountCents: body.amountCents as Money,
     currency: 'USD',
-    idempotencyKey: '',
-    correlationId: '',
+    // Split 06: real client facts — velocity dedupe keys on the Idempotency-Key, device/IP
+    // rules skip when the fact is absent rather than blocking.
+    idempotencyKey: client.idempotencyKey ?? '',
+    correlationId: correlationId(),
     occurredAt: new Date(),
+    ...(client.deviceId !== undefined ? { deviceId: client.deviceId } : {}),
+    ...(client.ip !== undefined ? { ipAddress: client.ip } : {}),
   });
   if (decision.decision === 'block') throw new RiskBlockedError(decision.reason);
 

@@ -1,0 +1,20 @@
+{
+  "name": "@app/risk",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@app/auth": "*",
+    "@app/clock": "*",
+    "@app/config": "*",
+    "@app/core": "*",
+    "@app/db": "*",
+    "@app/ledger": "*",
+    "@app/outbox": "*",
+    "@aws-sdk/client-sqs": "^3.907.0",
+    "fastify": "^5.10.0",
+    "redis": "^4.7.1"
+  }
+}

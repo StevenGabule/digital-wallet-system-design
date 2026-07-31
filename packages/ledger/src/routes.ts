@@ -23,11 +23,22 @@ export function ledgerRoutes(deps: {
       { preHandler: [requireScopes('wallet:write'), idempotent()] },
       async (request) => {
         const principal = requireAuth(request);
-        return executeTransfer(principal, request.body as TransferRequest, {
-          directory: postgresWalletDirectory,
-          riskGate: deps.riskGate,
-          identityGate: deps.identityGate,
-        });
+        const idem = request.headers['idempotency-key'];
+        const device = request.headers['x-device-id'];
+        return executeTransfer(
+          principal,
+          request.body as TransferRequest,
+          {
+            directory: postgresWalletDirectory,
+            riskGate: deps.riskGate,
+            identityGate: deps.identityGate,
+          },
+          {
+            ...(typeof idem === 'string' ? { idempotencyKey: idem } : {}),
+            ...(typeof device === 'string' ? { deviceId: device } : {}),
+            ip: request.ip,
+          },
+        );
       },
     );
 

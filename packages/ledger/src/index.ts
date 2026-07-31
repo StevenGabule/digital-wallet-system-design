@@ -49,6 +49,7 @@ export {
 export { mintP2pQr, type P2pQrPayload, verifyP2pQr } from './qr.ts';
 export {
   executeTransfer,
+  type TransferClientFacts,
   type TransferDeps,
   type TransferRequest,
   type TransferResult,

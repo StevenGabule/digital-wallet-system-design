@@ -301,14 +301,21 @@ describe('§5.1 POST /v1/transfers', () => {
   });
 
   describe('risk seam', () => {
-    it('block → 403 risk_blocked with the reason', async () => {
-      gate = { async assess() { return { decision: 'block', reason: 'velocity' }; } };
+    it('block → 403 with the gate’s reason AS the code (06 call contract 4)', async () => {
+      gate = { async assess() { return { decision: 'block', reason: 'velocity_exceeded' }; } };
       const res = await post(
         { toHandle: bob.handle, amountCents: 100, currency: 'USD' },
         { ...alice.auth, ...idempotencyHeader() },
       );
       expect(res.status).toBe(403);
-      expect(code(res.json)).toBe('risk_blocked');
+      expect(code(res.json)).toBe('velocity_exceeded');
+      // A reasonless block keeps the generic fallback.
+      gate = { async assess() { return { decision: 'block' }; } };
+      const bare = await post(
+        { toHandle: bob.handle, amountCents: 100, currency: 'USD' },
+        { ...alice.auth, ...idempotencyHeader() },
+      );
+      expect(code(bare.json)).toBe('risk_blocked');
     });
 
     it('timeout → 503 risk_unavailable AND NO ENTRIES POSTED', async () => {

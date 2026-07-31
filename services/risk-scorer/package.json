@@ -1,0 +1,11 @@
+{
+  "name": "@app/service-risk-scorer",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@app/config": "*",
+    "@app/core": "*",
+    "@app/db": "*",
+    "@app/risk": "*"
+  }
+}
