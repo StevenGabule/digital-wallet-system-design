@@ -2,6 +2,24 @@
 
 export * from './types.ts';
 export { getKycStatus, requireAllKycApproved, requireKycApproved } from './gate.ts';
+export { submitCip, submitKyb, validateCipPerson } from './cip.ts';
+export {
+  decryptEnvelope,
+  ENC_VERSION,
+  encryptEnvelope,
+  envelopeAad,
+  externalPartyFingerprint,
+  govIdFingerprint,
+  nameFingerprint,
+  type Envelope,
+} from './crypto.ts';
+export {
+  completeDocumentUpload,
+  MAX_DOC_BYTES,
+  requestDocumentUpload,
+  sweepAbandonedUploads,
+} from './documents.ts';
+export { ensureKycDocsBucket, ensureKycKmsKey, ensureKycResources } from './bootstrap.ts';
 export {
   openProfile,
   reinstateSubject,
