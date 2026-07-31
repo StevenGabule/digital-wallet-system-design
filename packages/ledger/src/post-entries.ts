@@ -31,6 +31,12 @@ export type PostingResult = ReadonlyMap<string, PostingBalances>;
 export interface PostEntriesArgs {
   refId: string;
   legs: Leg[];
+  /**
+   * Split 05 (R4/M9): stamped on EVERY leg of a compensating posting, pointing at the
+   * ref_id it reverses. 10 and 11 traverse it. Optional and additive — absent means "not a
+   * correction", exactly today's behavior.
+   */
+  reversesRefId?: string;
 }
 
 interface LockedAccount {
@@ -270,19 +276,20 @@ async function postEntriesInternal(
   // ── 3. Entries. One multi-row INSERT; the DEFERRED balanced-legs trigger fires at COMMIT,
   //       after every leg of this refId exists.
   const values: string[] = [];
-  const params: unknown[] = [refId, currency];
+  const params: unknown[] = [refId, currency, args.reversesRefId ?? null];
   for (const leg of legs) {
     const base = params.length;
     values.push(
       `($${base + 1}, $${base + 2}, $1, $${base + 3}::entry_direction, $${base + 4},` +
-        ` $2, $${base + 5}::entry_state, shard_of($${base + 2}))`,
+        ` $2, $${base + 5}::entry_state, shard_of($${base + 2}), $3)`,
     );
     params.push(newId('led'), leg.accountId, leg.direction, leg.amountCents, leg.state ?? 'settled');
   }
 
   const inserted = await tx.query<{ created_at: Date }>(
     `INSERT INTO ledger_entries
-       (id, account_id, ref_id, direction, amount_cents, currency, state, account_shard)
+       (id, account_id, ref_id, direction, amount_cents, currency, state, account_shard,
+        reverses_ref_id)
      VALUES ${values.join(', ')}
      RETURNING created_at`,
     params,

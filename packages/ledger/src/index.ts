@@ -33,6 +33,7 @@ export {
 } from './chart-of-accounts.ts';
 
 export { claimExpiredHolds, placeHold, releaseHold, settleHold } from './holds.ts';
+export { releasePendingRef, settleRef } from './settle-ref.ts';
 
 export { getAccount, getBalance, openAccount, resumAccount } from './accounts.ts';
 

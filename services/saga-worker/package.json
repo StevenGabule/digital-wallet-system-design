@@ -1,0 +1,12 @@
+{
+  "name": "@app/service-saga-worker",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@app/config": "*",
+    "@app/core": "*",
+    "@app/db": "*",
+    "@app/money-movement": "*",
+    "@app/rails": "*"
+  }
+}

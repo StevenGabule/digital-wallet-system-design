@@ -8,6 +8,8 @@
     "@app/core": "*",
     "@app/db": "*",
     "@app/http": "*",
-    "@app/kyc": "*"
+    "@app/kyc": "*",
+    "@app/money-movement": "*",
+    "@app/risk": "*"
   }
 }

@@ -12,6 +12,9 @@ import {
   sweepAbandonedUploads,
   type KycDeps,
 } from '@app/kyc';
+import { createRiskGate, createRuleConfigCache } from '@app/risk';
+import { moneyMovementRoutes } from '@app/money-movement';
+import { redis } from '@app/config';
 
 await initConfig();
 const stopMetrics = startMetricsEmitter();
@@ -22,7 +25,16 @@ const kycDeps: KycDeps = {
   screener: screenerFromConfig(),
   clock: systemClock,
 };
-const app = buildServer({ routes: kycRoutes(kycDeps) });
+// Split 05: money movement rides the same API edge; its gate is 06's real one.
+const ruleConfig = createRuleConfigCache();
+await ruleConfig.start();
+const riskGate = createRiskGate({ redis: redis(), config: ruleConfig, clock: systemClock });
+const app = buildServer({
+  routes: async (fastify) => {
+    await fastify.register(kycRoutes(kycDeps));
+    await fastify.register(moneyMovementRoutes({ riskGate }));
+  },
+});
 
 const poller = createVerdictPoller(kycDeps);
 const KYC_SWEEP_INTERVAL_MS = 5_000;
@@ -47,6 +59,7 @@ async function shutdown(signal: string): Promise<void> {
   shuttingDown = true;
   log.info({ signal }, 'api shutting down');
   clearInterval(kycSweeper);
+  ruleConfig.stop();
   try {
     await app.close();
   } catch (err) {
