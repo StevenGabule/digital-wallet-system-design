@@ -242,9 +242,19 @@ async function postEntriesInternal(
   }
 
   for (const account of accounts.values()) {
-    if (account.status !== 'active') {
-      throw new AccountNotActiveError({ accountId: account.id, status: account.status });
+    if (account.status === 'active') continue;
+    // Split 10 (its plan D2, §6.7): frozen blocks only PLAIN DEBITS. Inbound credits pass
+    // (the sender's funds are not in question) and a group carrying reversesRefId is by
+    // definition a platform correction — a freeze never blocks the platform from
+    // correcting itself. 'closed' still blocks everything. The 0016 trigger duplicates
+    // this rule at the row layer, where no application bug can skip it.
+    if (account.status === 'frozen') {
+      const debitsThisAccount = args.legs.some(
+        (l) => l.accountId === account.id && l.direction === 'debit',
+      );
+      if (!debitsThisAccount || args.reversesRefId !== undefined) continue;
     }
+    throw new AccountNotActiveError({ accountId: account.id, status: account.status });
   }
 
   const currencies = new Set([...accounts.values()].map((a) => a.currency.trim()));

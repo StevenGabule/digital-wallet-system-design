@@ -223,8 +223,16 @@ GRANT SELECT ON disputes, reversal_requests, suspense_positions, account_freezes
 -- makes one shared schema safe under per-schema test isolation.
 -- IF NOT EXISTS still loses the race on the catalog's unique index under concurrent
 -- workers (0003's CREATE ROLE lesson, verified by migrate-concurrent) — guard both.
-DO $$ BEGIN CREATE EXTENSION pgcrypto;
-EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$;
+-- WITH SCHEMA public: the runner's search_path is the per-schema one, and an extension
+-- installed there vanishes with the schema and is invisible to the audit trigger.
+DO $$ BEGIN
+  CREATE EXTENSION pgcrypto WITH SCHEMA public;
+EXCEPTION WHEN duplicate_object OR unique_violation THEN
+  BEGIN
+    ALTER EXTENSION pgcrypto SET SCHEMA public;
+  EXCEPTION WHEN OTHERS THEN NULL; -- already in public, or concurrently moved
+  END;
+END $$;
 DO $$ BEGIN CREATE SCHEMA audit;
 EXCEPTION WHEN duplicate_schema OR unique_violation THEN NULL; END $$;
 
@@ -281,7 +289,7 @@ $$;
 -- SECURITY DEFINER: the application supplies only the payload; it cannot influence
 -- chain_seq, prev_hash, or record_hash.
 CREATE OR REPLACE FUNCTION audit.chain_link() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = audit, pg_catalog AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = audit, public, pg_catalog AS $$
 DECLARE prev RECORD;
 BEGIN
   SELECT a.chain_seq, a.record_hash INTO prev FROM audit.support_actions a

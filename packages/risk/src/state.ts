@@ -76,10 +76,59 @@ async function insertAction(
   );
 }
 
+/**
+ * Split 10 (its plan D1): the risk state stays the gate's fast-path signal, but the
+ * ACCOUNT-level freeze is 10's one primitive — accounts.status is written only there.
+ * The same transaction carries both facts.
+ */
+async function accountFreezeViaSupportOps(
+  tx: Tx,
+  input: FreezeInput,
+  op: 'freeze' | 'release',
+  approvedByAgentId?: string,
+): Promise<void> {
+  const { rows } = await tx.query<{ id: string }>(
+    `SELECT id FROM accounts WHERE kind = 'user_wallet' AND owner_id = $1 AND currency = 'USD'`,
+    [input.userId],
+  );
+  const walletId = rows[0]?.id;
+  if (walletId === undefined) return; // no wallet yet: the risk state alone suffices
+  const supportOps = await import('@app/support-ops');
+  if (op === 'freeze') {
+    await supportOps.freezeAccount(
+      tx,
+      input.source === 'support_agent'
+        ? { kind: 'agent', principal: { userId: input.actor, scopes: [] } }
+        : { kind: 'system', serviceId: input.actor },
+      {
+        accountId: walletId,
+        origin: input.source === 'support_agent' ? 'agent' : 'risk',
+        reasonCode: input.reasonCode,
+      },
+    );
+    return;
+  }
+  const active = await supportOps.listFreezes(walletId, { activeOnly: true });
+  for (const freeze of active.filter((f) => f.origin === 'risk' || f.origin === 'agent')) {
+    await supportOps.releaseFreeze(
+      tx,
+      { userId: input.actor, scopes: [] },
+      freeze.id,
+      {
+        reasonCode: input.reasonCode,
+        ...(freeze.origin === 'risk' && approvedByAgentId !== undefined
+          ? { approvedByAgentId }
+          : {}),
+      },
+    );
+  }
+}
+
 /** Idempotent: freezing an already-frozen user writes nothing and emits nothing. */
 export async function freezeAccount(tx: Tx, input: FreezeInput): Promise<{ changed: boolean }> {
   const state = await lockState(tx, input.userId);
   if (state.frozen) return { changed: false };
+  await accountFreezeViaSupportOps(tx, input, 'freeze');
   await tx.query(
     `UPDATE risk_subject_state
         SET frozen = true, frozen_at = now(), freeze_reason_code = $2, updated_at = now()
@@ -109,6 +158,12 @@ export async function unfreezeAccount(
   if ((input.source as FreezeSource) === 'async_scorer') throw new UnfreezeNotPermittedError();
   const state = await lockState(tx, input.userId);
   if (!state.frozen) return { changed: false };
+  await accountFreezeViaSupportOps(
+    tx,
+    input,
+    'release',
+    (input.detail?.approvedByAgentId as string | undefined) ?? undefined,
+  );
   await tx.query(
     `UPDATE risk_subject_state
         SET frozen = false, frozen_at = NULL, freeze_reason_code = NULL, updated_at = now()

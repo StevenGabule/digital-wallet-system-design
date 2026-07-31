@@ -5,7 +5,7 @@
  */
 import { AppError, correlationId, newId, type Money } from '@app/core';
 import type { Principal } from '@app/auth';
-import { query, withTransaction } from '@app/db';
+import { query, withTransaction, type Tx } from '@app/db';
 import { enqueueEvent } from '@app/outbox';
 import { requireKycApproved } from '@app/kyc';
 import {
@@ -17,6 +17,7 @@ import {
 } from '@app/ledger';
 import { fundingSourceReader } from '@app/rails';
 import { mapSaga, type SagaRow } from './repo.ts';
+import type { SagaStatus } from './types.ts';
 import type { MoneySaga, SagaKind } from './types.ts';
 
 export interface StartMovementInput {
@@ -248,4 +249,25 @@ export async function getSagaForPrincipal(sagaId: string, p: Principal): Promise
   const saga = await getSaga(sagaId);
   // 404 for both unknown and unowned: no saga-id oracle (§5.3).
   return saga !== null && saga.initiatorId === p.userId ? saga : null;
+}
+
+/**
+ * Split 10 (§4.5 pin): the freeze snapshot. Everything in flight that touches this account
+ * on either side, so the agent's first screen shows exactly what escaped and for how much.
+ */
+export async function listActiveSagasForAccount(
+  tx: Tx,
+  accountId: string,
+): Promise<Array<{ sagaId: string; state: SagaStatus; amountCents: Money }>> {
+  const { rows } = await tx.query<{ id: string; status: SagaStatus; amount_cents: string }>(
+    `SELECT id, status, amount_cents::text AS amount_cents FROM money_sagas
+      WHERE (source_account_id = $1 OR destination_account_id = $1)
+        AND status NOT IN ('settled', 'failed', 'returned')`,
+    [accountId],
+  );
+  return rows.map((r) => ({
+    sagaId: r.id,
+    state: r.status,
+    amountCents: Number(r.amount_cents) as Money,
+  }));
 }

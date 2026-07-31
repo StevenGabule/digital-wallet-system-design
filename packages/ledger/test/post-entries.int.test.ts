@@ -145,19 +145,51 @@ describe('§9.2 postEntries', () => {
       ).rejects.toBeInstanceOf(AccountNotFoundError);
     });
 
-    it('rejects a posting to a frozen account', async () => {
-      const frozen = await openAccount(db.pool, 'user_wallet', { status: 'frozen' });
+    it('frozen semantics (split 10 D2, re-pinned): plain debit rejected, credit and corrections pass', async () => {
+      const frozen = await openAccount(db.pool, 'user_wallet', { status: 'frozen', balance: 10_000 });
+      // A plain DEBIT from a frozen account is what a freeze exists to stop.
       await expect(
         posting((tx) =>
           postEntries(tx, {
             refId: newId('ref'),
             legs: [
-              { accountId: alice, direction: 'debit', amountCents: cents(100) },
-              { accountId: frozen, direction: 'credit', amountCents: cents(100) },
+              { accountId: frozen, direction: 'debit', amountCents: cents(100) },
+              { accountId: alice, direction: 'credit', amountCents: cents(100) },
             ],
           }),
         ),
       ).rejects.toBeInstanceOf(AccountNotActiveError);
+      // An inbound CREDIT passes — the sender's funds are not in question.
+      await posting((tx) =>
+        postEntries(tx, {
+          refId: newId('ref'),
+          legs: [
+            { accountId: alice, direction: 'debit', amountCents: cents(100) },
+            { accountId: frozen, direction: 'credit', amountCents: cents(100) },
+          ],
+        }),
+      );
+      // A correction group (reversesRefId) passes even when it debits the frozen account.
+      const original = newId('ref');
+      await posting((tx) =>
+        postEntries(tx, {
+          refId: original,
+          legs: [
+            { accountId: alice, direction: 'debit', amountCents: cents(50) },
+            { accountId: frozen, direction: 'credit', amountCents: cents(50) },
+          ],
+        }),
+      );
+      await posting((tx) =>
+        postEntries(tx, {
+          refId: newId('ref'),
+          reversesRefId: original,
+          legs: [
+            { accountId: frozen, direction: 'debit', amountCents: cents(50) },
+            { accountId: alice, direction: 'credit', amountCents: cents(50) },
+          ],
+        }),
+      );
     });
 
     it('rejects a mixed-currency posting', async () => {

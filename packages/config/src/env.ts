@@ -70,6 +70,14 @@ export interface Config {
     /** Test isolation: parallel workers get their own queues/rules. '' in production. */
     readonly queueSuffix: string;
   };
+  /** Split 10 §6.8/§6.6. Policy knobs, never behaviour switches. */
+  readonly support: {
+    readonly fourEyesThresholdCents: number;
+    readonly chargebackDefaultResponseDays: number;
+    readonly disputeFilingWindowDays: number;
+    readonly evidenceBucket: string;
+    readonly auditExportBucket: string;
+  };
 }
 
 function oneOf<T extends string>(
@@ -301,6 +309,13 @@ export async function buildConfig(
       osReplicas: int(source, 'OPENSEARCH_REPLICAS', 0, 0),
       statementsBucket: str(source, 'STATEMENTS_BUCKET', 'wallet-statements'),
       queueSuffix: source.READ_SIDE_QUEUE_SUFFIX ?? '',
+    },
+    support: {
+      fourEyesThresholdCents: int(source, 'SUPPORT_FOUR_EYES_THRESHOLD_CENTS', 50_000, 1),
+      chargebackDefaultResponseDays: int(source, 'SUPPORT_CHARGEBACK_DEFAULT_RESPONSE_DAYS', 20, 1),
+      disputeFilingWindowDays: int(source, 'SUPPORT_DISPUTE_FILING_WINDOW_DAYS', 60, 1),
+      evidenceBucket: str(source, 'SUPPORT_EVIDENCE_BUCKET', 'wallet-dispute-evidence'),
+      auditExportBucket: str(source, 'SUPPORT_AUDIT_EXPORT_BUCKET', 'wallet-support-audit-export'),
     },
   };
 

@@ -22,3 +22,33 @@ export {
   type DisputeSource,
   type DisputeStatus,
 } from './transitions.ts';
+export {
+  appRoleCanReadAudit,
+  getBalanceAsOf,
+  getCorrectionHistory,
+  verifyAuditChain,
+  writeAudit,
+  type AuditRecordInput,
+} from './audit.ts';
+export {
+  AccountFrozenError,
+  assertNoneFrozen,
+  assertNotFrozen,
+  freezeAccount,
+  listFreezes,
+  registerSagaSnapshot,
+  releaseFreeze,
+  type Freeze,
+  type FreezeActor,
+  type FreezeOrigin,
+} from './freeze.ts';
+export {
+  approveReversal,
+  executeReversal,
+  loadGroupLegs,
+  rejectReversal,
+  requestReversal,
+  sweepReversalApprovals,
+  type RequestInput,
+  type ReversalRequest,
+} from './reversals.ts';
