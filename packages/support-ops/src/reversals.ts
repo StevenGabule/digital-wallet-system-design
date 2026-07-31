@@ -193,13 +193,18 @@ export async function requestReversal(
     if (legs.length === 0) {
       throw new AppError({ code: 'ref_not_found', httpStatus: 404, message: 'no ledger group for that ref' });
     }
-    const requestId = 'pre-check'; // the cap re-runs at execute with the real id excluded
-    const { originalCents } = await assertWithinOriginal(
-      tx,
-      input.originalRefId,
-      input.amountCents ?? 0,
-      requestId,
-    );
+    let originalCents: number;
+    if (input.shape === 'representment_restore') {
+      // The target is a REVERSING GROUP — headerless by design. Its total is the group's
+      // one-sided sum; the cumulative cap does not apply (a restore happens at most once,
+      // guarded by the executed-ref uniqueness on its request row).
+      originalCents = legs
+        .filter((l) => l.direction === 'debit')
+        .reduce((a, l) => a + l.amountCents, 0);
+    } else {
+      const cap = await assertWithinOriginal(tx, input.originalRefId, input.amountCents ?? 0, 'pre-check');
+      originalCents = cap.originalCents;
+    }
     amountCents = input.amountCents ?? originalCents;
     const claimant = legs.find((l) => l.direction === 'debit'); // the payer/funding side
     const availability = await lockedAvailability(tx, legs);
@@ -376,6 +381,18 @@ export async function executeReversal(
       throw new ConflictError('original_not_reversible', 'the position is not open');
     }
     plan = planWriteOff(Number(position.amount_cents));
+  } else if (request.shape === 'representment_restore') {
+    const originalRefId = request.original_ref_id as string;
+    const legs = await loadGroupLegs(tx, originalRefId);
+    const availability = await lockedAvailability(tx, legs);
+    plan = planLegs({
+      shape: 'representment_restore',
+      originalLegs: legs,
+      claimantAccountId: '',
+      amountCents: Number(request.amount_cents),
+      totalCents: Number(request.amount_cents),
+      availableByAccount: availability,
+    });
   } else {
     const originalRefId = request.original_ref_id as string;
     const cap = await assertWithinOriginal(tx, originalRefId, Number(request.amount_cents), request.id);

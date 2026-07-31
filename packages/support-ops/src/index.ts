@@ -52,3 +52,21 @@ export {
   type RequestInput,
   type ReversalRequest,
 } from './reversals.ts';
+export {
+  assignDispute,
+  attachEvidence,
+  closeIfSettled,
+  ingestChargeback,
+  ingestChargebackOutcome,
+  mapDispute,
+  openCustomerDispute,
+  submitRepresentment,
+  sweepDisputeDeadlines,
+  transitionDispute,
+  type CardNetworkChargebackEvent,
+  type Dispute,
+  type SupportActor,
+} from './disputes.ts';
+export { CHARGEBACK_QUEUE, consumeChargebacksOnce, ensureSupportQueues } from './consumer.ts';
+export { presignEvidenceGet, supportRoutes } from './routes.ts';
+export { ensureAuditExportBucket, exportAuditHour } from './export.ts';

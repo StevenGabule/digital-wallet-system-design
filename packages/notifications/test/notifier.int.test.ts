@@ -145,8 +145,14 @@ describe('§9.6 quiet hours and the sweeper', () => {
     const provider = new LogNotificationProvider();
     const e = transferEvent();
     const payer = e.payload.initiatorId as string;
-    // The payer is ALWAYS inside quiet hours (0–23 with a 23:xx hole nobody hits).
-    await setPrefs(payer, { quietHoursStart: 0, quietHoursEnd: 23, timezone: 'UTC' });
+    // A window RELATIVE to the current UTC hour, so the test holds at 23:xx too (a fixed
+    // 0-23 window has a hole at hour 23 — found the hard way).
+    const h = new Date().getUTCHours();
+    await setPrefs(payer, {
+      quietHoursStart: (h + 23) % 24,
+      quietHoursEnd: (h + 1) % 24,
+      timezone: 'UTC',
+    });
     await run(() => handleEvent(e, provider));
     expect(provider.sent.some((m) => m.userId === payer && m.channel === 'push')).toBe(false);
     const rows = await rowsFor(e.eventId);

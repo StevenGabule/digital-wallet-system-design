@@ -182,6 +182,10 @@ export async function applyWebhookEvent(
             userId: saga.initiatorId,
             amountCents: Number(event.amount_cents ?? saga.amountCents),
             reasonCode: event.return_code,
+            // Split 10 (its plan D3): the relay carries the case identity — the sim mints
+            // no case ids, so the provider event id doubles as one.
+            providerEventId,
+            networkCaseId: providerEventId,
           },
         });
         return;

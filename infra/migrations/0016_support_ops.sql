@@ -221,6 +221,11 @@ GRANT SELECT ON disputes, reversal_requests, suspense_positions, account_freezes
 -- Parallel test schemas share one cluster (0003's lesson). audit.* has NO foreign keys into
 -- public (by design: the record must survive partition archival), which is also exactly what
 -- makes one shared schema safe under per-schema test isolation.
+-- The audit schema is CLUSTER-SHARED across per-schema test runs. Every statement below
+-- (extension, schema, table, CREATE OR REPLACE functions, triggers, grants) races its
+-- siblings; the advisory xact lock serialises the whole section — one worker at a time.
+SELECT pg_advisory_xact_lock(hashtext('wallet_audit_schema_ddl'));
+
 -- IF NOT EXISTS still loses the race on the catalog's unique index under concurrent
 -- workers (0003's CREATE ROLE lesson, verified by migrate-concurrent) — guard both.
 -- WITH SCHEMA public: the runner's search_path is the per-schema one, and an extension
