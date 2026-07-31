@@ -113,6 +113,25 @@ export default [
     },
   },
   {
+    // Split 09 §9.8: the notifications tier has NO import path to a ledger write, by
+    // construction. The role grants enforce it at the database; this enforces it in source.
+    files: ['packages/notifications/src/**/*.ts', 'services/notifier/src/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['@app/ledger', '@app/ledger/*'],
+              message:
+                'the notifications tier is ledger-blind (09 §3.3): no import of @app/ledger, ever.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     // test-support IS the sanctioned holder of the test-schema seam; it may not import
     // itself, so only the setPoolOverride path is lifted here.
     files: ['packages/test-support/src/**/*.ts'],

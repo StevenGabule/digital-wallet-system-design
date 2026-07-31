@@ -28,6 +28,7 @@ export {
   type SearchArgs,
 } from './search.ts';
 export { historyRoutes } from './routes.ts';
+export { backfillReindex, swapReadAlias, type BackfillResult } from './reindex.ts';
 export {
   monthlyIndexName,
   READ_ALIAS,

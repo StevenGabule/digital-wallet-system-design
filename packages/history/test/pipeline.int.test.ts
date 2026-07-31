@@ -82,21 +82,42 @@ async function transfer(from: Party, to: Party, cents: number, note?: string): P
   return result.transferId;
 }
 
-/** Drain outbox → EventBridge → SQS → indexer, then force a refresh for determinism. */
-async function pump(rounds = 6): Promise<void> {
+/**
+ * Drain outbox → EventBridge → SQS → indexer, then force a refresh for determinism.
+ * EventBridge→SQS delivery is ASYNC (in LocalStack too): receive with a real wait and stop
+ * once a quiet round follows at least one delivering round.
+ */
+async function pump(rounds = 8): Promise<void> {
   await drainOutbox();
-  for (let i = 0; i < rounds; i += 1) await consumeIndexerOnce();
+  let delivered = 0;
+  for (let i = 0; i < rounds; i += 1) {
+    const out = await consumeIndexerOnce({ waitSeconds: 1 });
+    delivered += out.indexed + out.versionConflicts;
+    if (delivered > 0 && out.received === 0) break;
+  }
   await osRequest('POST', '/wallet_txn-v1-*/_refresh');
 }
 
 beforeAll(async () => {
   // Per-suite queues + rules: parallel workers must not share consumers (plan D8 note).
-  await resetConfigWith({ READ_SIDE_QUEUE_SUFFIX: `-${db.schema.replaceAll('_', '')}` });
+  // Per-suite BUS as well as queues: rules on a shared bus match every sibling suite's
+  // events, and foreign (other-schema) messages would crowd this suite's receives.
+  await resetConfigWith({
+    READ_SIDE_QUEUE_SUFFIX: `-${db.schema.replaceAll('_', '')}`,
+    EVENT_BUS_NAME: `wallet-events-${db.schema.replaceAll('_', '')}`,
+  });
+  const { CreateEventBusCommand } = await import('@aws-sdk/client-eventbridge');
+  const { eventBridge, getConfig } = await import('@app/config');
+  try {
+    await eventBridge().send(new CreateEventBusCommand({ Name: getConfig().outbox.busName }));
+  } catch {
+    /* exists */
+  }
   resetBreaker();
   await ensureReadSideQueues();
   await ensureMonthlyIndices();
   return async () => {
-    await resetConfigWith({ READ_SIDE_QUEUE_SUFFIX: '' });
+    await resetConfigWith({ READ_SIDE_QUEUE_SUFFIX: '', EVENT_BUS_NAME: undefined }); // undefined = fall back to the default bus
   };
 });
 

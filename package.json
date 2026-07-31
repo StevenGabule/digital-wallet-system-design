@@ -37,5 +37,8 @@
     "eslint": "^9.39.0",
     "typescript": "^5.8.3",
     "vitest": "^3.2.4"
+  },
+  "dependencies": {
+    "@aws-sdk/s3-request-presigner": "^3.1101.0"
   }
 }

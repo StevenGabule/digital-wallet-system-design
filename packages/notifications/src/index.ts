@@ -3,6 +3,14 @@ export { nextDeliveryTime, routeNotification } from './routing.ts';
 export { fmtUsd, recipientsFor, type ConsumedEvent } from './recipients.ts';
 export { LogNotificationProvider } from './provider.ts';
 export {
+  consumeNotifierOnce,
+  handleEvent,
+  loadPreferences,
+  NOTIFY_QUEUE,
+  sweepDueNotifications,
+} from './notifier.ts';
+export { notificationRoutes } from './routes.ts';
+export {
   DEFAULT_PREFERENCES,
   type ChannelDecision,
   type NotificationChannel,

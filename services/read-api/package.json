@@ -1,0 +1,14 @@
+{
+  "name": "@app/service-read-api",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@app/config": "*",
+    "@app/core": "*",
+    "@app/db": "*",
+    "@app/history": "*",
+    "@app/http": "*",
+    "@app/notifications": "*",
+    "@app/statements": "*"
+  }
+}
