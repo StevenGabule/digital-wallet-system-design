@@ -428,13 +428,16 @@ describe('§9.1 ledger schema', () => {
   });
 
   it('has no float-capable money column anywhere in the split', async () => {
+    // Re-pinned when split 04 landed: ITS spec mandates smallint micro-deposit amounts
+    // (1-99) and integer sim fees. The invariant is EXACT-INTEGER, never float/numeric —
+    // width is each column's own call.
     const { rows } = await db.pool.query<{ table_name: string; column_name: string; dt: string }>(
       `SELECT table_name, column_name, data_type AS dt
          FROM information_schema.columns
         WHERE table_schema = $1 AND column_name LIKE '%\\_cents'
-          AND data_type <> 'bigint'`,
+          AND data_type NOT IN ('bigint', 'integer', 'smallint')`,
       [db.schema],
     );
-    expect(rows, `non-bigint money columns: ${JSON.stringify(rows)}`).toEqual([]);
+    expect(rows, `float-capable money columns: ${JSON.stringify(rows)}`).toEqual([]);
   });
 });

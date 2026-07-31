@@ -49,10 +49,14 @@ describe('the SCOPES registry (§12.1/R12)', () => {
     'kyc:read',
     'kyc:review',
     'kyc:admin',
+    // Split 04 (R12).
+    'funding_sources:read',
+    'funding_sources:write',
+    'support:funding_sources:read',
   ];
 
-  it('contains exactly the twelve seeded scopes', () => {
-    expect(Object.keys(SCOPES)).toHaveLength(12);
+  it('contains exactly the fifteen seeded scopes', () => {
+    expect(Object.keys(SCOPES)).toHaveLength(15);
     expect(Object.keys(SCOPES).sort()).toEqual([...SEEDED].sort());
   });
 
@@ -69,7 +73,7 @@ describe('the SCOPES registry (§12.1/R12)', () => {
     expect(() => {
       (SCOPES as unknown as Record<string, string>)['forged:scope'] = 'nope';
     }).toThrow();
-    expect(Object.keys(SCOPES)).toHaveLength(12);
+    expect(Object.keys(SCOPES)).toHaveLength(15);
   });
 });
 

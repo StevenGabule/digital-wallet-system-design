@@ -22,6 +22,10 @@ export const SCOPES = Object.freeze({
   'kyc:read': 'read KYC subject detail and history',
   'kyc:review': 'vote on manual KYC/sanctions reviews',
   'kyc:admin': 'suspend, reinstate, reopen KYC subjects',
+  // Split 04 (R12): linking and reading funding sources; support's masked read.
+  'funding_sources:read': 'list and fetch own funding sources',
+  'funding_sources:write': 'link, verify and unlink funding sources',
+  'support:funding_sources:read': 'read funding sources incl unlinked, masked',
 } as const);
 
 export type Scope = keyof typeof SCOPES;

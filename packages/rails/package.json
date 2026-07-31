@@ -1,0 +1,20 @@
+{
+  "name": "@app/rails",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./sim": "./src/sim/index.ts",
+    "./control": "./src/control.ts"
+  },
+  "dependencies": {
+    "@app/auth": "*",
+    "@app/config": "*",
+    "@app/core": "*",
+    "@app/db": "*",
+    "@app/kyc": "*",
+    "@app/outbox": "*",
+    "@aws-sdk/client-s3": "^3.907.0",
+    "fastify": "^5.10.0"
+  }
+}

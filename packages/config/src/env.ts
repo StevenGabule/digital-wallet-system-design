@@ -47,8 +47,36 @@ export interface Config {
     /** HMAC key for deterministic CIP fingerprints — a stable key, never KMS-wrapped per row. */
     readonly fingerprintKey: string;
   };
+  /** Split 04 §6.11. Behaviour selection, never environment detection. */
+  readonly rails: {
+    readonly bankRail: 'log' | 'simulated';
+    readonly cardRail: 'log' | 'simulated';
+    readonly clock: 'system' | 'test';
+    readonly webhookBaseUrl: string | undefined;
+    readonly webhookSecret: string;
+    readonly settlementBucket: string;
+    readonly odfiRouting: string;
+    readonly odfiName: string;
+    readonly companyId: string;
+    readonly companyName: string;
+  };
   readonly redisUrl: string; // declared here, client built by 12
   readonly openSearchUrl: string; // declared here, client built by 09
+}
+
+function oneOf<T extends string>(
+  env: NodeJS.ProcessEnv,
+  key: string,
+  values: readonly T[],
+  fallback: T,
+): T {
+  const raw = env[key];
+  if (raw === undefined) return fallback;
+  const found = values.find((v) => v === raw);
+  if (found === undefined) {
+    throw new ConfigError(`${key} must be one of ${values.join(', ')}, got "${raw}"`);
+  }
+  return found;
 }
 
 const KYC_IMPLS = ['log', 'simulated', 'vendor'] as const;
@@ -302,6 +330,25 @@ export async function buildConfig(
 
   return deepFreeze({
     ...draft,
+    rails: {
+      bankRail: oneOf(source, 'BANK_RAIL', ['log', 'simulated'] as const, 'log'),
+      cardRail: oneOf(source, 'CARD_RAIL', ['log', 'simulated'] as const, 'log'),
+      clock: oneOf(source, 'CLOCK', ['system', 'test'] as const, 'system'),
+      webhookBaseUrl:
+        source.RAIL_WEBHOOK_BASE_URL === '' ? undefined : source.RAIL_WEBHOOK_BASE_URL,
+      // Local default (plan: no .env ripple); production overrides with a secretsmanager ref.
+      webhookSecret: await resolveSecretValue(
+        str(source, 'RAIL_WEBHOOK_SECRET', 'dev-only-rail-webhook-secret-0123456789'),
+        region,
+        endpointUrl,
+        options.resolveSecret,
+      ),
+      settlementBucket: str(source, 'SETTLEMENT_BUCKET', 'wallet-settlement-files'),
+      odfiRouting: str(source, 'ODFI_ROUTING', '021000021'),
+      odfiName: str(source, 'ODFI_NAME', 'EXAMPLE ODFI BANK'),
+      companyId: str(source, 'COMPANY_ID', '1234567890'),
+      companyName: str(source, 'COMPANY_NAME', 'WALLET'),
+    },
     kyc: {
       provider: kycImpl(source, 'KYC_PROVIDER'),
       screener: kycImpl(source, 'KYC_SCREENER'),

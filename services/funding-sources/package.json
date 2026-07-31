@@ -1,0 +1,12 @@
+{
+  "name": "@app/service-funding-sources",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@app/config": "*",
+    "@app/core": "*",
+    "@app/db": "*",
+    "@app/http": "*",
+    "@app/rails": "*"
+  }
+}

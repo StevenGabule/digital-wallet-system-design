@@ -22,6 +22,7 @@ import { CreateEventBusCommand, ResourceAlreadyExistsException } from '@aws-sdk/
 import { clientConfig, disposeConfig, eventBridge, getConfig, initConfig } from '@app/config';
 import { log } from '@app/core';
 import { ensureKycResources } from '@app/kyc';
+import { ensureSettlementBucket } from '@app/rails';
 
 const TABLE_ACTIVE_TIMEOUT_SEC = 60;
 const TTL_ATTRIBUTE = 'ttl';
@@ -174,6 +175,8 @@ export async function bootstrap(): Promise<void> {
   await ensureBus(outbox.busName);
   // Split 03: KMS PII key + KYC documents bucket, same idempotent posture.
   await ensureKycResources();
+  // Split 04: the settlement-files bucket.
+  await ensureSettlementBucket();
 
   log.info({ table: idempotency.tableName, bus: outbox.busName }, 'bootstrap complete');
 }
