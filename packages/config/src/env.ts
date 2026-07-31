@@ -38,8 +38,29 @@ export interface Config {
   readonly http: { readonly port: number; readonly bodyLimitBytes: number };
   /** Split 02 §6.8. Signs the P2P QR payload; `secretsmanager://` resolved like the JWT one. */
   readonly qr: { readonly signingSecret: string };
+  /** Split 03 §6.6/§6.3. Provider/screener selection is config, never an isLocal branch. */
+  readonly kyc: {
+    readonly provider: 'log' | 'simulated' | 'vendor';
+    readonly screener: 'log' | 'simulated' | 'vendor';
+    readonly docsBucket: string;
+    readonly kmsKeyAlias: string;
+    /** HMAC key for deterministic CIP fingerprints — a stable key, never KMS-wrapped per row. */
+    readonly fingerprintKey: string;
+  };
   readonly redisUrl: string; // declared here, client built by 12
   readonly openSearchUrl: string; // declared here, client built by 09
+}
+
+const KYC_IMPLS = ['log', 'simulated', 'vendor'] as const;
+
+function kycImpl(env: NodeJS.ProcessEnv, key: string): Config['kyc']['provider'] {
+  const raw = env[key];
+  if (raw === undefined) return 'log';
+  const found = KYC_IMPLS.find((v) => v === raw);
+  if (found === undefined) {
+    throw new ConfigError(`${key} must be one of ${KYC_IMPLS.join(', ')}, got "${raw}"`);
+  }
+  return found;
 }
 
 /**
@@ -265,8 +286,29 @@ export async function buildConfig(
     );
   }
 
+  // Split 03 §6.3. Deterministic fingerprints need a stable key; a defaulted HMAC key is a
+  // non-key, so this is required with no fallback — same posture as QR_SIGNING_SECRET.
+  const kycFingerprintKey = await resolveSecretValue(
+    str(source, 'KYC_FINGERPRINT_KEY'),
+    region,
+    endpointUrl,
+    options.resolveSecret,
+  );
+  if (kycFingerprintKey.length < MIN_JWT_SECRET_LENGTH) {
+    throw new ConfigError(
+      `KYC_FINGERPRINT_KEY must be at least ${MIN_JWT_SECRET_LENGTH} characters, got ${kycFingerprintKey.length}`,
+    );
+  }
+
   return deepFreeze({
     ...draft,
+    kyc: {
+      provider: kycImpl(source, 'KYC_PROVIDER'),
+      screener: kycImpl(source, 'KYC_SCREENER'),
+      docsBucket: str(source, 'KYC_DOCS_BUCKET', 'wallet-kyc-documents'),
+      kmsKeyAlias: str(source, 'KYC_KMS_KEY_ALIAS', 'alias/wallet-pii'),
+      fingerprintKey: kycFingerprintKey,
+    },
     qr: { signingSecret: qrSigningSecret },
     auth: {
       jwtSecret,

@@ -11,6 +11,7 @@ export {
   clientConfig,
   dynamoDoc,
   eventBridge,
+  kms,
   redis,
   s3,
   s3ClientConfig,

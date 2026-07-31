@@ -17,6 +17,7 @@ const BASE: NodeJS.ProcessEnv = {
   DATABASE_URL: 'postgres://wallet:wallet@127.0.0.1:55433/wallet',
   AUTH_JWT_SECRET: 'x'.repeat(32),
   QR_SIGNING_SECRET: 'x'.repeat(32),
+  KYC_FINGERPRINT_KEY: 'x'.repeat(32),
 };
 const LOCAL: NodeJS.ProcessEnv = { ...BASE, AWS_ENDPOINT_URL: 'http://127.0.0.1:54567' };
 

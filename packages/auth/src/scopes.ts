@@ -17,6 +17,11 @@ export const SCOPES = Object.freeze({
   'risk:write': 'risk decisions and overrides',
   'recon:read': 'read-only reconciliation views',
   'recon:write': 'reconciliation adjustments',
+  // Split 03 (R12): distinct capabilities — reading a subject's KYC detail, voting on a
+  // review, and suspend/reinstate/reopen are held by different people in a real program.
+  'kyc:read': 'read KYC subject detail and history',
+  'kyc:review': 'vote on manual KYC/sanctions reviews',
+  'kyc:admin': 'suspend, reinstate, reopen KYC subjects',
 } as const);
 
 export type Scope = keyof typeof SCOPES;

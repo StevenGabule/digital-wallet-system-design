@@ -9,6 +9,7 @@ const ENV: NodeJS.ProcessEnv = {
   DATABASE_URL: 'postgres://wallet:wallet@127.0.0.1:55433/wallet',
   AUTH_JWT_SECRET: 'test-secret-that-is-at-least-32-chars',
   QR_SIGNING_SECRET: 'test-secret-that-is-at-least-32-chars',
+  KYC_FINGERPRINT_KEY: 'test-secret-that-is-at-least-32-chars',
 };
 
 const USER = newId('usr');
@@ -44,10 +45,14 @@ describe('the SCOPES registry (§12.1/R12)', () => {
     'risk:write',
     'recon:read',
     'recon:write',
+    // Split 03 (R12): the registry is edited, and this pin is re-pinned, per decision.
+    'kyc:read',
+    'kyc:review',
+    'kyc:admin',
   ];
 
-  it('contains exactly the nine seeded scopes', () => {
-    expect(Object.keys(SCOPES)).toHaveLength(9);
+  it('contains exactly the twelve seeded scopes', () => {
+    expect(Object.keys(SCOPES)).toHaveLength(12);
     expect(Object.keys(SCOPES).sort()).toEqual([...SEEDED].sort());
   });
 
@@ -64,7 +69,7 @@ describe('the SCOPES registry (§12.1/R12)', () => {
     expect(() => {
       (SCOPES as unknown as Record<string, string>)['forged:scope'] = 'nope';
     }).toThrow();
-    expect(Object.keys(SCOPES)).toHaveLength(9);
+    expect(Object.keys(SCOPES)).toHaveLength(12);
   });
 });
 

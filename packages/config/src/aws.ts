@@ -1,5 +1,6 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { EventBridgeClient } from '@aws-sdk/client-eventbridge';
+import { KMSClient } from '@aws-sdk/client-kms';
 import { S3Client } from '@aws-sdk/client-s3';
 import { SNSClient } from '@aws-sdk/client-sns';
 import { SQSClient } from '@aws-sdk/client-sqs';
@@ -104,6 +105,11 @@ export function sqs(): SQSClient {
 
 export function sns(): SNSClient {
   return memo('sns', () => new SNSClient(clientConfig()));
+}
+
+/** Split 03 §6.3 — envelope encryption of CIP records. LocalStack `kms` via the one switch. */
+export function kms(): KMSClient {
+  return memo('kms', () => new KMSClient(clientConfig()));
 }
 
 /**

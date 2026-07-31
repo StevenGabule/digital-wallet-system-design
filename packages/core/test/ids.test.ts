@@ -25,6 +25,12 @@ const ALL: readonly IdPrefix[] = [
   'usr',
   'ref',
   'led',
+  // Split 03: documents, reviews, screenings, AML cases, beneficial owners.
+  'kyd',
+  'kyr',
+  'scr',
+  'aml',
+  'kyo',
 ];
 
 describe('newId / isId', () => {

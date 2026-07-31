@@ -25,6 +25,12 @@ export const ID_PREFIXES = [
   'usr',
   'ref',
   'led',
+  // Split 03 (spec §3): KYC documents, reviews, screenings, AML cases, beneficial owners.
+  'kyd',
+  'kyr',
+  'scr',
+  'aml',
+  'kyo',
 ] as const;
 
 export type IdPrefix = (typeof ID_PREFIXES)[number];
