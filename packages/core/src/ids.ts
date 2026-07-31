@@ -31,6 +31,11 @@ export const ID_PREFIXES = [
   'scr',
   'aml',
   'kyo',
+  // Split 07: payment intents, refunds (rfd — 02 owns ref_), wallet QR tokens, payouts.
+  'pi',
+  'rfd',
+  'qrt',
+  'pyo',
 ] as const;
 
 export type IdPrefix = (typeof ID_PREFIXES)[number];
