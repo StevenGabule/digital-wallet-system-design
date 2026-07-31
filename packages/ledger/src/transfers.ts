@@ -11,7 +11,12 @@ import {
   SelfTransferError,
 } from './errors.ts';
 import { postEntries } from './post-entries.ts';
-import { assessWithDeadline, type RiskGate, type WalletDirectory } from './ports.ts';
+import {
+  assessWithDeadline,
+  type IdentityGate,
+  type RiskGate,
+  type WalletDirectory,
+} from './ports.ts';
 import { verifyP2pQr } from './qr.ts';
 
 /** §5.1: `amountCents` outside [1, 100_000_000] — the $1M v1 cap. */
@@ -40,6 +45,7 @@ export interface TransferResult {
 export interface TransferDeps {
   directory: WalletDirectory;
   riskGate: RiskGate;
+  identityGate: IdentityGate;
 }
 
 /** Exactly one recipient selector, validated before anything else touches the database. */
@@ -109,6 +115,18 @@ export async function executeTransfer(
   if (resolved === null) throw new RecipientNotFoundError();
   if (resolved.accountId === sender.id) throw new SelfTransferError();
 
+  const transferId = newId('txn');
+  const refId = newId('ref');
+
+  // Split 03's gate + counterparty screening, BEFORE the risk gate (06's call contract 3:
+  // identity first) and before the transaction opens. Throws 03's coded 403s/503 unchanged.
+  const screening = await deps.identityGate.screen({
+    refId,
+    initiatorUserId: principal.userId,
+    counterpartyUserIds: [resolved.userId],
+    amountCents: body.amountCents as Money,
+  });
+
   // §4.6 rule 1: BEFORE the transaction opens, never inside it.
   const decision = await assessWithDeadline(deps.riskGate, {
     action: 'p2p_transfer',
@@ -123,11 +141,10 @@ export async function executeTransfer(
   });
   if (decision.decision === 'block') throw new RiskBlockedError(decision.reason);
 
-  const transferId = newId('txn');
-  const refId = newId('ref');
-
   return withTransaction(
     async (tx: Tx) => {
+      // Evidence and entries share a fate (03 §6.5's persistence contract).
+      await screening.persist(tx);
       const balances = await postEntries(tx, {
         refId,
         legs: [

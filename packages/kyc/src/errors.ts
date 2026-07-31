@@ -115,6 +115,20 @@ export class DuplicateGovernmentIdError extends KycError {
   }
 }
 
+/** §5: the failing subject is the counterparty, not the caller. */
+export class RecipientKycRequiredError extends KycError {
+  readonly recipientId: SubjectId;
+
+  constructor(recipientId: SubjectId) {
+    super({
+      code: 'recipient_kyc_required',
+      httpStatus: 403,
+      message: 'the recipient cannot receive payments at this time',
+    });
+    this.recipientId = recipientId;
+  }
+}
+
 export class SubjectNotFoundError extends KycError {
   constructor(subjectId: SubjectId) {
     super({

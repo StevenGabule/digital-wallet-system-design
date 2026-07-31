@@ -3,7 +3,13 @@ import { signToken } from '@app/auth';
 import { query } from '@app/db';
 import { authHeader, idempotencyHeader, useTestDynamoTable, useTestSchema, useTestServer } from '@app/test-support';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { allowAllRiskGate, ledgerRoutes, mintP2pQr, type RiskGate } from '../src/index.ts';
+import {
+  allowAllIdentityGate,
+  allowAllRiskGate,
+  ledgerRoutes,
+  mintP2pQr,
+  type RiskGate,
+} from '../src/index.ts';
 import { ensureChartOfAccounts } from '../src/chart-of-accounts.ts';
 
 /**
@@ -18,7 +24,7 @@ const proxyGate: RiskGate = { assess: (ctx) => gate.assess(ctx) };
 
 const db = useTestSchema();
 useTestDynamoTable();
-const server = useTestServer(ledgerRoutes({ riskGate: proxyGate }));
+const server = useTestServer(ledgerRoutes({ riskGate: proxyGate, identityGate: allowAllIdentityGate }));
 
 interface Party {
   userId: string;

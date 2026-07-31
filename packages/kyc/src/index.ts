@@ -34,6 +34,13 @@ export {
   type KycDeps,
 } from './application.ts';
 export { decideReview, listOpenReviews, rescreenBatch, type ReviewRow } from './reviews.ts';
+export { MOVEMENT_SCREEN_TIMEOUT_MS, screenMovement, type ScreeningDeps } from './screening.ts';
+export {
+  p2pIdentityGate,
+  providerFromConfig,
+  screenerFromConfig,
+} from './ledger-adapter.ts';
+export { kycRoutes } from './routes.ts';
 export {
   insertScreeningRow,
   openAmlCase,
@@ -63,6 +70,7 @@ export {
   KycNotApprovedError,
   KycProviderTimeoutError,
   KycProviderUnavailableError,
+  RecipientKycRequiredError,
   SanctionsBlockedError,
   SanctionsReviewRequiredError,
   ScreeningUnavailableError,

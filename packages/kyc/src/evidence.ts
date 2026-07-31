@@ -9,6 +9,8 @@ import { enqueueEvent } from '@app/outbox';
 import type { ScreeningOutcome } from './types.ts';
 
 export interface ScreeningRowInput {
+  /** Pre-minted scr_* id, when the caller must know it before the row commits. */
+  id?: string;
   context: 'onboarding' | 'list_refresh' | 'movement';
   subjectId?: string | null;
   counterpartyKind: string;
@@ -24,7 +26,7 @@ export interface ScreeningRowInput {
 }
 
 export async function insertScreeningRow(tx: Tx, input: ScreeningRowInput): Promise<string> {
-  const id = newId('scr');
+  const id = input.id ?? newId('scr');
   const o = input.outcome;
   await tx.query(
     `INSERT INTO sanctions_screenings

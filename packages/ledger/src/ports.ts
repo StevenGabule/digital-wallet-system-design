@@ -82,6 +82,43 @@ export async function assessWithDeadline(
   }
 }
 
+// ── Identity gate (split 03, plan D3) ─────────────────────────────────────────────────────
+
+export interface IdentityScreeningHandle {
+  /** MUST be called inside the same withTransaction that posts the entries. */
+  persist(tx: import('@app/db').Tx): Promise<void>;
+}
+
+/**
+ * SEAM NOTICE FOR SPLIT 03, mirroring the RiskGate seam above. 02 declares the port and
+ * ships this allow-all so the split stays buildable with no KYC package in existence; 03
+ * provides the real implementation (`p2pIdentityGate` in `@app/kyc`), injected at the
+ * composition root of `services/ledger`. It throws 03's errors (`kyc_required`,
+ * `recipient_kyc_required`, `sanctions_block`, `sanctions_review`, `screening_unavailable`)
+ * — 02 maps nothing and swallows nothing.
+ *
+ * Call placement rules match the risk gate's: before the transaction opens, never inside
+ * it; `persist(tx)` inside the posting transaction so evidence and entries share a fate.
+ */
+export interface IdentityGate {
+  screen(input: {
+    refId: string;
+    initiatorUserId: string;
+    counterpartyUserIds: readonly string[];
+    amountCents: Money;
+  }): Promise<IdentityScreeningHandle>;
+}
+
+export const allowAllIdentityGate: IdentityGate = {
+  async screen() {
+    return {
+      async persist() {
+        /* nothing to persist */
+      },
+    };
+  },
+};
+
 // ── Identity (§4.6) ───────────────────────────────────────────────────────────────────────
 
 /** One function wide, so 02 never selects from 03's tables directly. */

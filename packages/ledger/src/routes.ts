@@ -4,7 +4,7 @@ import { query } from '@app/db';
 import { idempotent } from '@app/idempotency';
 import type { FastifyPluginAsync } from 'fastify';
 import { getBalance } from './accounts.ts';
-import { postgresWalletDirectory, type RiskGate } from './ports.ts';
+import { postgresWalletDirectory, type IdentityGate, type RiskGate } from './ports.ts';
 import { executeTransfer, type TransferRequest } from './transfers.ts';
 
 /**
@@ -13,7 +13,10 @@ import { executeTransfer, type TransferRequest } from './transfers.ts';
  * `httpStatus` — `@app/http`'s error handler serializes them, so there is no mapping here to
  * drift out of sync with the table.
  */
-export function ledgerRoutes(deps: { riskGate: RiskGate }): FastifyPluginAsync {
+export function ledgerRoutes(deps: {
+  riskGate: RiskGate;
+  identityGate: IdentityGate;
+}): FastifyPluginAsync {
   return async (fastify) => {
     fastify.post(
       '/v1/transfers',
@@ -23,6 +26,7 @@ export function ledgerRoutes(deps: { riskGate: RiskGate }): FastifyPluginAsync {
         return executeTransfer(principal, request.body as TransferRequest, {
           directory: postgresWalletDirectory,
           riskGate: deps.riskGate,
+          identityGate: deps.identityGate,
         });
       },
     );

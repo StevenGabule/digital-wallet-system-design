@@ -11,6 +11,7 @@
     "@app/config": "*",
     "@app/core": "*",
     "@app/db": "*",
+    "@app/ledger": "*",
     "@app/outbox": "*",
     "@aws-sdk/client-kms": "^3.907.0",
     "@aws-sdk/client-s3": "^3.907.0",

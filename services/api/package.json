@@ -3,9 +3,11 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@app/clock": "*",
     "@app/config": "*",
     "@app/core": "*",
     "@app/db": "*",
-    "@app/http": "*"
+    "@app/http": "*",
+    "@app/kyc": "*"
   }
 }

@@ -1,13 +1,42 @@
 /** Thin by mandate (§12.9): nothing but wiring. */
 import { disposeConfig, getConfig, initConfig } from '@app/config';
-import { log, startMetricsEmitter } from '@app/core';
+import { log, newId, runWithContext, startMetricsEmitter } from '@app/core';
+import { systemClock } from '@app/clock';
 import { closePool } from '@app/db';
 import { buildServer } from '@app/http';
+import {
+  createVerdictPoller,
+  kycRoutes,
+  providerFromConfig,
+  screenerFromConfig,
+  sweepAbandonedUploads,
+  type KycDeps,
+} from '@app/kyc';
 
 await initConfig();
 const stopMetrics = startMetricsEmitter();
-// 01 ships no routes beyond /healthz; later splits pass their own.
-const app = buildServer();
+// Split 03 (plan D4): KYC mounts in the combined API service; the poll and document
+// sweepers run here too. Provider/screener selection is config, bound once.
+const kycDeps: KycDeps = {
+  provider: providerFromConfig(),
+  screener: screenerFromConfig(),
+  clock: systemClock,
+};
+const app = buildServer({ routes: kycRoutes(kycDeps) });
+
+const poller = createVerdictPoller(kycDeps);
+const KYC_SWEEP_INTERVAL_MS = 5_000;
+const kycSweeper = setInterval(() => {
+  // Both sweepers reach enqueueEvent/history writes, which need ambient RequestContext —
+  // the same obligation services/ledger's hold sweeper documents.
+  void runWithContext({ correlationId: newId('req'), requestId: newId('req') }, async () => {
+    await poller.tick().catch((err: unknown) => log.error({ err }, 'kyc verdict poll failed'));
+    await sweepAbandonedUploads(systemClock).catch((err: unknown) =>
+      log.error({ err }, 'kyc document sweep failed'),
+    );
+  });
+}, KYC_SWEEP_INTERVAL_MS);
+kycSweeper.unref();
 
 let shuttingDown = false;
 
@@ -17,6 +46,7 @@ async function shutdown(signal: string): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   log.info({ signal }, 'api shutting down');
+  clearInterval(kycSweeper);
   try {
     await app.close();
   } catch (err) {

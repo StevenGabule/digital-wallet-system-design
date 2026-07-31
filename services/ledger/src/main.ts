@@ -8,15 +8,19 @@
  */
 import { disposeConfig, getConfig, initConfig } from '@app/config';
 import { log, newId, runWithContext, startMetricsEmitter } from '@app/core';
+import { systemClock } from '@app/clock';
 import { closePool, withTransaction } from '@app/db';
 import { buildServer } from '@app/http';
 import { allowAllRiskGate, claimExpiredHolds, ledgerRoutes, releaseHold } from '@app/ledger';
+import { p2pIdentityGate, screenerFromConfig } from '@app/kyc';
 
 await initConfig();
 const stopMetrics = startMetricsEmitter();
 
 const riskGate = allowAllRiskGate; // ← split 06 swaps exactly this
-const app = buildServer({ routes: ledgerRoutes({ riskGate }) });
+// Split 03's real identity gate, replacing the allow-all it shipped against (plan D3).
+const identityGate = p2pIdentityGate({ screener: screenerFromConfig(), clock: systemClock });
+const app = buildServer({ routes: ledgerRoutes({ riskGate, identityGate }) });
 
 const SWEEP_INTERVAL_MS = 30_000;
 

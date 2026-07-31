@@ -55,8 +55,11 @@ export {
 } from './transfers.ts';
 
 export {
+  allowAllIdentityGate,
   allowAllRiskGate,
   assessWithDeadline,
+  type IdentityGate,
+  type IdentityScreeningHandle,
   postgresWalletDirectory,
   RISK_DEADLINE_MS,
   type RiskContext,
