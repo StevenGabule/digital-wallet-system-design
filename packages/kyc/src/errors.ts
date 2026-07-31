@@ -115,6 +115,17 @@ export class DuplicateGovernmentIdError extends KycError {
   }
 }
 
+export class SubjectNotFoundError extends KycError {
+  constructor(subjectId: SubjectId) {
+    super({
+      code: 'subject_not_found',
+      httpStatus: 404,
+      message: 'no such subject',
+      details: { subjectId },
+    });
+  }
+}
+
 export class TooManyKycAttemptsError extends KycError {
   constructor() {
     super({

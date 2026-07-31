@@ -38,7 +38,7 @@ describe('error taxonomy', () => {
       const e = new Ctor(...((ARGS[name] ?? []) as never[]));
       expect(e, name).toBeInstanceOf(AppError);
       expect(e.code, name).toMatch(/^[a-z_]+$/);
-      expect([403, 409, 422, 429, 503], name).toContain(e.httpStatus);
+      expect([403, 404, 409, 422, 429, 503], name).toContain(e.httpStatus);
     }
   });
 
