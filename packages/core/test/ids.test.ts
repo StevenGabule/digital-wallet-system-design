@@ -36,6 +36,8 @@ const ALL: readonly IdPrefix[] = [
   'rfd',
   'qrt',
   'pyo',
+  // Split 08: bill splits.
+  'spl',
 ];
 
 describe('newId / isId', () => {

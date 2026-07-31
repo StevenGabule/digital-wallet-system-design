@@ -36,6 +36,8 @@ export const ID_PREFIXES = [
   'rfd',
   'qrt',
   'pyo',
+  // Split 08: bill splits ('req' for money requests was in the seed registry already).
+  'spl',
 ] as const;
 
 export type IdPrefix = (typeof ID_PREFIXES)[number];
