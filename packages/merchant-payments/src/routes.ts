@@ -4,6 +4,7 @@ import { requireAuth, requireScopes, type Principal } from '@app/auth';
 import { AppError, ForbiddenError, ValidationError } from '@app/core';
 import { query } from '@app/db';
 import { idempotent } from '@app/idempotency';
+import { panGuard } from '@app/rails';
 import { getBalance } from '@app/ledger';
 import type { KycDeps } from '@app/kyc';
 import {
@@ -72,7 +73,7 @@ export function merchantPaymentRoutes(deps: MerchantRoutesDeps): FastifyPluginAs
     // ── §5.1 onboarding ───────────────────────────────────────────────────────────────────
     fastify.post(
       '/v1/merchants',
-      { preHandler: [requireScopes('merchant:write'), idempotent()] },
+      { preHandler: [requireScopes('merchant:write'), panGuard(), idempotent()] },
       async (request, reply) => {
         const p = requireAuth(request);
         const body = request.body as CreateMerchantInput;
@@ -84,7 +85,7 @@ export function merchantPaymentRoutes(deps: MerchantRoutesDeps): FastifyPluginAs
 
     fastify.post(
       '/v1/merchants/:id/kyb',
-      { preHandler: [requireScopes('merchant:write'), idempotent()] },
+      { preHandler: [requireScopes('merchant:write'), panGuard(), idempotent()] },
       async (request, reply) => {
         const p = requireAuth(request);
         const { id } = request.params as { id: string };
@@ -124,7 +125,7 @@ export function merchantPaymentRoutes(deps: MerchantRoutesDeps): FastifyPluginAs
     // ── §5.2 payment intents ──────────────────────────────────────────────────────────────
     fastify.post(
       '/v1/payment-intents',
-      { preHandler: [requireScopes('merchant:write'), idempotent()] },
+      { preHandler: [requireScopes('merchant:write'), panGuard(), idempotent()] },
       async (request, reply) => {
         const p = requireAuth(request);
         const body = request.body as CreateIntentInput & { currency?: string };
@@ -256,7 +257,7 @@ export function merchantPaymentRoutes(deps: MerchantRoutesDeps): FastifyPluginAs
     // ── §5.3 in-store one-shot ────────────────────────────────────────────────────────────
     fastify.post(
       '/v1/payments',
-      { preHandler: [requireAuth0, idempotent()] },
+      { preHandler: [requireAuth0, panGuard(), idempotent()] },
       async (request, reply) => {
         const p = requireAuth(request);
         const body = request.body as {
@@ -403,7 +404,7 @@ export function merchantPaymentRoutes(deps: MerchantRoutesDeps): FastifyPluginAs
     // ── §5.4 refunds and payouts ──────────────────────────────────────────────────────────
     fastify.post(
       '/v1/refunds',
-      { preHandler: [requireScopes('merchant:write'), idempotent()] },
+      { preHandler: [requireScopes('merchant:write'), panGuard(), idempotent()] },
       async (request, reply) => {
         const p = requireAuth(request);
         const body = request.body as {

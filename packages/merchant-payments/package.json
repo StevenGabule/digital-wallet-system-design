@@ -15,6 +15,7 @@
     "@app/ledger": "*",
     "@app/money-movement": "*",
     "@app/outbox": "*",
+    "@app/rails": "*",
     "fastify": "^5.10.0"
   }
 }

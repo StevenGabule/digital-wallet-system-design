@@ -64,6 +64,118 @@ export interface TransferClientFacts {
   ip?: string;
 }
 
+// ── Split 08 (its plan D1): the composable in-tx half ─────────────────────────────────────
+
+export interface P2PTransferInput {
+  /** Who caused the movement — the payer. Lands on the transactions header. */
+  initiatorId: string;
+  fromUserId: string;
+  toUserId: string;
+  amountCents: Money;
+  currency: 'USD';
+  note?: string;
+  /** Caller-minted when identity screening ran against it — evidence and entries share a ref. */
+  refId?: string;
+  transferId?: string;
+}
+
+export interface P2PTransferResult {
+  transferId: string;
+  refId: string;
+  fromAvailableCents: Money;
+  toAvailableCents: Money;
+  createdAt: Date;
+}
+
+/**
+ * The in-transaction half of the §5.1 flow, callable inside a CALLER-supplied transaction so
+ * the caller's state change and the ledger write commit together (08 §6.2). GATES ARE THE
+ * CALLER'S JOB, run BEFORE the transaction opens (§4.6 rule 1 / 06's contract):
+ * `identityGate.screen(...)` + `assessWithDeadline(...)`, with `screening.persist(tx)` on
+ * this same tx. `executeTransfer` below is the canonical caller and the pin for that order.
+ */
+export async function executeP2PTransferInTx(
+  tx: Tx,
+  input: P2PTransferInput,
+): Promise<P2PTransferResult> {
+  if (
+    !Number.isSafeInteger(input.amountCents) ||
+    input.amountCents < MIN_AMOUNT ||
+    input.amountCents > MAX_AMOUNT
+  ) {
+    throw new AmountOutOfRangeError({ min: MIN_AMOUNT, max: MAX_AMOUNT });
+  }
+  if (input.fromUserId === input.toUserId) throw new SelfTransferError();
+
+  const { rows: wallets } = await tx.query<{ id: string; owner_id: string }>(
+    `SELECT id, owner_id FROM accounts
+      WHERE kind = 'user_wallet' AND owner_id = ANY($1) AND currency = $2`,
+    [[input.fromUserId, input.toUserId], input.currency],
+  );
+  const from = wallets.find((w) => w.owner_id === input.fromUserId);
+  const to = wallets.find((w) => w.owner_id === input.toUserId);
+  if (from === undefined || to === undefined) throw new RecipientNotFoundError();
+
+  const transferId = input.transferId ?? newId('txn');
+  const refId = input.refId ?? newId('ref');
+  const balances = await postEntries(tx, {
+    refId,
+    legs: [
+      { accountId: from.id, direction: 'debit', amountCents: input.amountCents },
+      { accountId: to.id, direction: 'credit', amountCents: input.amountCents },
+    ],
+  });
+
+  const header = await tx.query<{ created_at: Date }>(
+    `INSERT INTO transactions
+       (id, type, status, initiator_id, counterparty_id, amount_cents, currency, ref_id, note)
+     VALUES ($1, 'p2p_transfer', 'completed', $2, $3, $4, $5, $6, $7)
+     RETURNING created_at`,
+    [
+      transferId,
+      input.initiatorId,
+      input.toUserId,
+      input.amountCents,
+      input.currency,
+      refId,
+      input.note ?? null,
+    ],
+  );
+  const createdAt = header.rows[0]?.created_at;
+  if (createdAt === undefined) throw new Error('executeP2PTransferInTx: header INSERT returned nothing');
+
+  await enqueueEvent(tx, {
+    type: 'transfer.completed',
+    aggregateId: transferId,
+    payload: {
+      transferId,
+      refId,
+      type: 'p2p_transfer',
+      fromAccountId: from.id,
+      toAccountId: to.id,
+      initiatorId: input.initiatorId,
+      counterpartyId: input.toUserId,
+      amountCents: Number(input.amountCents),
+      currency: input.currency,
+      note: input.note ?? null,
+      occurredAt: createdAt.toISOString(),
+    },
+  });
+
+  const avail = (accountId: string): Money => {
+    const post = balances.get(accountId);
+    if (post === undefined) return 0 as Money;
+    return Number(post.balanceCents + (post.pendingCents < 0n ? post.pendingCents : 0n)) as Money;
+  };
+  return {
+    transferId,
+    refId,
+    fromAvailableCents: avail(from.id),
+    toAvailableCents: avail(to.id),
+    createdAt,
+  };
+}
+
 export async function executeTransfer(
   principal: Principal,
   body: TransferRequest,
@@ -156,71 +268,26 @@ export async function executeTransfer(
     async (tx: Tx) => {
       // Evidence and entries share a fate (03 §6.5's persistence contract).
       await screening.persist(tx);
-      const balances = await postEntries(tx, {
-        refId,
-        legs: [
-          { accountId: sender.id, direction: 'debit', amountCents: body.amountCents as Money },
-          {
-            accountId: resolved.accountId,
-            direction: 'credit',
-            amountCents: body.amountCents as Money,
-          },
-        ],
+      const t = await executeP2PTransferInTx(tx, {
+        initiatorId: principal.userId,
+        fromUserId: principal.userId,
+        toUserId: resolved.userId,
+        amountCents: body.amountCents as Money,
+        currency: body.currency as 'USD',
+        ...(body.note !== undefined ? { note: body.note } : {}),
+        refId, // pre-minted: the screening above ran against it
+        transferId,
       });
-
-      const header = await tx.query<{ created_at: Date }>(
-        `INSERT INTO transactions
-           (id, type, status, initiator_id, counterparty_id, amount_cents, currency, ref_id, note)
-         VALUES ($1, 'p2p_transfer', 'completed', $2, $3, $4, $5, $6, $7)
-         RETURNING created_at`,
-        [
-          transferId,
-          principal.userId,
-          resolved.userId,
-          body.amountCents,
-          body.currency,
-          refId,
-          body.note ?? null,
-        ],
-      );
-      const createdAt = header.rows[0]?.created_at;
-      if (createdAt === undefined) throw new Error('executeTransfer: header INSERT returned nothing');
-
-      // The DOMAIN fact, alongside postEntries' mechanical `ledger.posted`. 09's history and
-      // notifications want a user-meaningful event with a transferId, not a leg list.
-      await enqueueEvent(tx, {
-        type: 'transfer.completed',
-        aggregateId: transferId,
-        payload: {
-          transferId,
-          refId,
-          type: 'p2p_transfer',
-          fromAccountId: sender.id,
-          toAccountId: resolved.accountId,
-          initiatorId: principal.userId,
-          counterpartyId: resolved.userId,
-          amountCents: body.amountCents,
-          currency: body.currency,
-          note: body.note ?? null,
-          occurredAt: createdAt.toISOString(),
-        },
-      });
-
-      const post = balances.get(sender.id);
-      const available =
-        post === undefined
-          ? 0n
-          : post.balanceCents + (post.pendingCents < 0n ? post.pendingCents : 0n);
 
       return {
-        transferId,
+        transferId: t.transferId,
         status: 'completed' as const,
         amountCents: body.amountCents,
         currency: body.currency,
         // A RECEIPT, not a live balance — §5.1. The replay of this response returns this same
         // number even months later, which is why GET /v1/wallets/me exists.
-        newAvailableBalanceCents: Number(available),
-        createdAt: createdAt.toISOString(),
+        newAvailableBalanceCents: Number(t.fromAvailableCents),
+        createdAt: t.createdAt.toISOString(),
       };
     },
     { isolation: 'serializable' },

@@ -13,6 +13,7 @@
     "@app/kyc": "*",
     "@app/ledger": "*",
     "@app/outbox": "*",
+    "@app/rails": "*",
     "fastify": "^5.10.0"
   }
 }

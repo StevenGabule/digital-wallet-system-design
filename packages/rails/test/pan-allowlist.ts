@@ -158,4 +158,14 @@ export const PAN_ALLOWLIST: PanAllowlistEntry[] = [
   { table: 'payment_intents', column: 'statement_note', reason: 'merchant/user-supplied short text — the realistic PAN vector §6.1 names', guardedBy: 'panGuard preHandler on every mutating 07 route' },
   { table: 'refunds', column: 'merchant_refund_ref', reason: 'merchant/user-supplied short text — the realistic PAN vector §6.1 names', guardedBy: 'panGuard preHandler on every mutating 07 route' },
   { table: 'payment_intents', column: 'client_secret', reason: 'random opaque secret minted by our code', guardedBy: 'crockford/base64url alphabet by construction' },
+  // ── split 08 (requests & split bill) ──
+  { table: 'bill_splits', column: 'creator_id', reason: 'code-generated prefixed id; the generator never emits bare digit runs', guardedBy: 'id shape by construction + Luhn live sweep' },
+  { table: 'money_requests', column: 'requester_id', reason: 'code-generated prefixed id; the generator never emits bare digit runs', guardedBy: 'id shape by construction + Luhn live sweep' },
+  { table: 'money_requests', column: 'payer_id', reason: 'code-generated prefixed id; the generator never emits bare digit runs', guardedBy: 'id shape by construction + Luhn live sweep' },
+  { table: 'money_requests', column: 'transfer_id', reason: 'code-generated prefixed id (txn_*); no FK by design — 02 is shard-managed', guardedBy: 'id shape by construction + Luhn live sweep' },
+  { table: 'split_participants', column: 'payer_id', reason: 'code-generated prefixed id; the generator never emits bare digit runs', guardedBy: 'id shape by construction + Luhn live sweep' },
+  { table: 'bill_splits', column: 'currency', reason: "CHECK pins the literal 'USD' (equality, which the walker's IN-list rule misses)", guardedBy: 'DB CHECK by construction' },
+  { table: 'money_requests', column: 'currency', reason: "CHECK pins the literal 'USD' (equality, which the walker's IN-list rule misses)", guardedBy: 'DB CHECK by construction' },
+  { table: 'bill_splits', column: 'memo', reason: 'user-supplied short text (≤140) — the realistic PAN vector', guardedBy: 'panGuard preHandler on POST /v1/bill-splits + Luhn live sweep' },
+  { table: 'money_requests', column: 'note', reason: 'user-supplied short text (≤140) — the realistic PAN vector', guardedBy: 'panGuard preHandler on POST /v1/requests + Luhn live sweep' },
 ];

@@ -49,7 +49,10 @@ export {
 } from './drift.ts';
 export { mintP2pQr, type P2pQrPayload, verifyP2pQr } from './qr.ts';
 export {
+  executeP2PTransferInTx,
   executeTransfer,
+  type P2PTransferInput,
+  type P2PTransferResult,
   type TransferClientFacts,
   type TransferDeps,
   type TransferRequest,

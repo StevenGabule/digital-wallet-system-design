@@ -7,6 +7,7 @@ import { buildServer } from '@app/http';
 import {
   createVerdictPoller,
   kycRoutes,
+  p2pIdentityGate,
   providerFromConfig,
   screenerFromConfig,
   sweepAbandonedUploads,
@@ -21,6 +22,7 @@ import {
   syncMerchantKybStatus,
   syncPayoutStates,
 } from '@app/merchant-payments';
+import { requestRoutes, sweepExpiredRequests } from '@app/requests';
 import { redis } from '@app/config';
 
 await initConfig();
@@ -42,6 +44,13 @@ const app = buildServer({
     await fastify.register(moneyMovementRoutes({ riskGate }));
     // Split 07: merchant payments ride the same edge; same gate, same KYB pipeline.
     await fastify.register(merchantPaymentRoutes({ riskGate, kyc: kycDeps }));
+    // Split 08: requests & split bill — acceptance runs 02's transfer with 03+06's gates.
+    await fastify.register(
+      requestRoutes({
+        riskGate,
+        identityGate: p2pIdentityGate({ screener: kycDeps.screener, clock: systemClock }),
+      }),
+    );
   },
 });
 
@@ -59,6 +68,8 @@ const kycSweeper = setInterval(() => {
     await syncMerchantKybStatus().catch((err: unknown) => log.error({ err }, 'merchant kyb sync failed'));
     await expireStale().catch((err: unknown) => log.error({ err }, 'intent expiry sweep failed'));
     await syncPayoutStates().catch((err: unknown) => log.error({ err }, 'payout state sync failed'));
+    // Split 08 §6.5: the expiry materializer — never a gate.
+    await sweepExpiredRequests().catch((err: unknown) => log.error({ err }, 'request expiry sweep failed'));
   });
 }, KYC_SWEEP_INTERVAL_MS);
 kycSweeper.unref();
