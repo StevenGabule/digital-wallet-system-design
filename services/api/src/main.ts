@@ -14,6 +14,13 @@ import {
 } from '@app/kyc';
 import { createRiskGate, createRuleConfigCache } from '@app/risk';
 import { moneyMovementRoutes } from '@app/money-movement';
+import {
+  expireStale,
+  merchantPaymentRoutes,
+  runBatch,
+  syncMerchantKybStatus,
+  syncPayoutStates,
+} from '@app/merchant-payments';
 import { redis } from '@app/config';
 
 await initConfig();
@@ -33,6 +40,8 @@ const app = buildServer({
   routes: async (fastify) => {
     await fastify.register(kycRoutes(kycDeps));
     await fastify.register(moneyMovementRoutes({ riskGate }));
+    // Split 07: merchant payments ride the same edge; same gate, same KYB pipeline.
+    await fastify.register(merchantPaymentRoutes({ riskGate, kyc: kycDeps }));
   },
 });
 
@@ -46,9 +55,23 @@ const kycSweeper = setInterval(() => {
     await sweepAbandonedUploads(systemClock).catch((err: unknown) =>
       log.error({ err }, 'kyc document sweep failed'),
     );
+    // Split 07's projections and sweeps ride the same tick (tests call them directly).
+    await syncMerchantKybStatus().catch((err: unknown) => log.error({ err }, 'merchant kyb sync failed'));
+    await expireStale().catch((err: unknown) => log.error({ err }, 'intent expiry sweep failed'));
+    await syncPayoutStates().catch((err: unknown) => log.error({ err }, 'payout state sync failed'));
   });
 }, KYC_SWEEP_INTERVAL_MS);
 kycSweeper.unref();
+
+// §6.7: the daily payout batch. A real deployment runs this on a scheduler; here a slow
+// tick with the (merchant, batch_date) unique row as the only guard is enough.
+const PAYOUT_BATCH_INTERVAL_MS = 60_000;
+const payoutBatch = setInterval(() => {
+  void runWithContext({ correlationId: newId('req'), requestId: newId('req') }, async () => {
+    await runBatch(new Date()).catch((err: unknown) => log.error({ err }, 'payout batch failed'));
+  });
+}, PAYOUT_BATCH_INTERVAL_MS);
+payoutBatch.unref();
 
 let shuttingDown = false;
 
@@ -59,6 +82,7 @@ async function shutdown(signal: string): Promise<void> {
   shuttingDown = true;
   log.info({ signal }, 'api shutting down');
   clearInterval(kycSweeper);
+  clearInterval(payoutBatch);
   ruleConfig.stop();
   try {
     await app.close();

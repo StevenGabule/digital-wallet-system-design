@@ -94,7 +94,10 @@ export async function getKycStatus(
     row.subject_type === 'user'
       ? (docs.has('passport') || (docs.has('government_id_front') && docs.has('government_id_back'))) &&
         docs.has('selfie')
-      : docs.has('business_formation');
+      : // Split 07 (its plan D2): KYB v1 verifies on data + screening alone; formation
+        // documents are accepted when uploaded but not mandated. Upgrade trigger: a
+        // compliance requirement for formation docs at submit.
+        true;
 
   const requirements = [
     { code: 'cip', state: cipRows.length > 0 ? ('satisfied' as const) : ('missing' as const) },
