@@ -55,12 +55,16 @@ export function TXN_INDEX_SETTINGS(shards: number, replicas: number): Readonly<R
         note_analyzer: {
           type: 'custom',
           tokenizer: 'standard',
-          filter: ['lowercase', 'asciifolding', 'english_possessive_stemmer', 'english_stop'],
+          // porter2 added over the spec literal: its own §9.1 battery demands q=splitting
+          // match "Split", which possessive-stripping alone cannot do (verified: light_english
+          // leaves 'splitting' untouched; porter2 stems it).
+          filter: ['lowercase', 'asciifolding', 'english_possessive_stemmer', 'english_stop', 'english_stemmer'],
         },
       },
       filter: {
         english_possessive_stemmer: { type: 'stemmer', language: 'possessive_english' },
         english_stop: { type: 'stop', stopwords: '_english_' },
+        english_stemmer: { type: 'stemmer', language: 'porter2' },
       },
     },
   };

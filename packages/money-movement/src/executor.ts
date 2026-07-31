@@ -420,6 +420,8 @@ async function runCompensateRelease(saga: MoneySaga, attempt: number, viaAbandon
         aggregateId: saga.id,
         payload: {
           sagaId: saga.id,
+          // Split 09 (its plan D4): the read-side flips the transaction document by txnId.
+          txnId: fresh.txnId,
           userId: fresh.initiatorId,
           amountCents: Number(fresh.amountCents),
           reasonCode: fresh.railReturnCode ?? (viaAbandon ? 'indeterminate_abandoned' : 'rail_rejected'),

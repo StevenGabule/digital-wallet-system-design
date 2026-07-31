@@ -122,10 +122,10 @@ export async function runBatch(batchDate: Date): Promise<{ initiated: number; sk
 
 /** The projection sync: 05's terminal states onto `merchant_payouts.state` (§6.7 table). */
 export async function syncPayoutStates(): Promise<{ changed: number }> {
-  const { rows } = await query<{ id: string; merchant_id: string; saga_id: string; state: string; amount_cents: string }>(
-    `SELECT id, merchant_id, saga_id, state, amount_cents::text AS amount_cents
-       FROM merchant_payouts
-      WHERE state IN ('pending','in_flight') AND saga_id LIKE 'sag\\_%'`,
+  const { rows } = await query<{ id: string; merchant_id: string; owner_user_id: string; saga_id: string; state: string; amount_cents: string }>(
+    `SELECT p.id, p.merchant_id, m.owner_user_id, p.saga_id, p.state, p.amount_cents::text AS amount_cents
+       FROM merchant_payouts p JOIN merchants m ON m.id = p.merchant_id
+      WHERE p.state IN ('pending','in_flight') AND p.saga_id LIKE 'sag\\_%'`,
   );
   let changed = 0;
   for (const payout of rows) {
@@ -154,7 +154,13 @@ export async function syncPayoutStates(): Promise<{ changed: number }> {
           await enqueueEvent(tx, {
             type: 'merchant.payout.paid',
             aggregateId: payout.id,
-            payload: { payoutId: payout.id, merchantId: payout.merchant_id, amountCents: Number(payout.amount_cents) },
+            payload: {
+              payoutId: payout.id,
+              merchantId: payout.merchant_id,
+              // Split 09 (its plan D4): the notifier is ledger-blind — the subject rides here.
+              ownerUserId: payout.owner_user_id,
+              amountCents: Number(payout.amount_cents),
+            },
           });
           return;
         }

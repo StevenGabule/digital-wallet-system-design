@@ -214,6 +214,8 @@ export async function captureOnTx(
       transactionId,
       merchantId: intent.merchant_id,
       payerUserId: intent.payer_user_id,
+      // Split 09 (its plan D4): the notifier is ledger-blind — subjects ride the event.
+      merchantOwnerUserId: merchant.ownerUserId,
       amountCents: split.amountCents,
       feeCents: split.feeCents,
       netCents: split.netCents,

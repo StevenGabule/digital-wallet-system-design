@@ -62,6 +62,14 @@ export interface Config {
   };
   readonly redisUrl: string; // declared here, client built by 12
   readonly openSearchUrl: string; // declared here, client built by 09
+  readonly readSide: {
+    /** v1 single-node: 1 shard, 0 replicas. Production sets both; never in the mapping literal. */
+    readonly osShards: number;
+    readonly osReplicas: number;
+    readonly statementsBucket: string;
+    /** Test isolation: parallel workers get their own queues/rules. '' in production. */
+    readonly queueSuffix: string;
+  };
 }
 
 function oneOf<T extends string>(
@@ -288,6 +296,12 @@ export async function buildConfig(
     },
     redisUrl: str(source, 'REDIS_URL', 'redis://127.0.0.1:56380'),
     openSearchUrl: str(source, 'OPENSEARCH_URL', 'http://127.0.0.1:59201'),
+    readSide: {
+      osShards: int(source, 'OPENSEARCH_SHARDS', 1, 1),
+      osReplicas: int(source, 'OPENSEARCH_REPLICAS', 0, 0),
+      statementsBucket: str(source, 'STATEMENTS_BUCKET', 'wallet-statements'),
+      queueSuffix: source.READ_SIDE_QUEUE_SUFFIX ?? '',
+    },
   };
 
   const jwtSecret = await resolveSecretValue(rawSecret, region, endpointUrl, options.resolveSecret);

@@ -176,6 +176,9 @@ export async function postRefund(input: {
           paymentIntentId: input.paymentIntentId,
           refId,
           reversesRefId: intent.ref_id,
+          // Split 09 (its plan D4): the refunded payer is the notification subject.
+          payerUserId: intent.payer_user_id,
+          transactionId,
           amountCents: amount,
           feeCents: split.feeCents,
           netCents: split.netCents,
