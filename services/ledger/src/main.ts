@@ -13,10 +13,23 @@ import { closePool, withTransaction } from '@app/db';
 import { buildServer } from '@app/http';
 import { claimExpiredHolds, ledgerRoutes, releaseHold } from '@app/ledger';
 import { p2pIdentityGate, screenerFromConfig } from '@app/kyc';
+import {
+  ensureHotWriteQueues,
+  getBalanceCached,
+  invalidateBalances,
+  postRouted,
+  recordContention,
+  routeFor,
+  startHotSnapshotRefresh,
+} from '@app/hot-accounts';
 import { createRiskGate, createRuleConfigCache } from '@app/risk';
 
 await initConfig();
 const stopMetrics = startMetricsEmitter();
+// Split 12: the queue the router accepts into, and the 1 s routing snapshot. The adapter
+// object is the HotRouter port — the composition-root injection 02's seam was built for.
+await ensureHotWriteQueues();
+const stopHotSnapshot = startHotSnapshotRefresh();
 
 // Split 06: the real rules gate replaces 02's allow-all — the one-line swap the seam
 // promised. Boot fails closed on an empty rule table (§6.7).
@@ -25,7 +38,15 @@ await ruleConfig.start();
 const riskGate = createRiskGate({ redis: redis(), config: ruleConfig, clock: systemClock });
 // Split 03's real identity gate, replacing the allow-all it shipped against (plan D3).
 const identityGate = p2pIdentityGate({ screener: screenerFromConfig(), clock: systemClock });
-const app = buildServer({ routes: ledgerRoutes({ riskGate, identityGate }) });
+const app = buildServer({
+  routes: ledgerRoutes({
+    riskGate,
+    identityGate,
+    hotRouter: { routeFor, postRouted, recordContention, invalidateBalances },
+    // Split 12 §4: the cache-aside swap for GET /v1/wallets/me. 02's getBalance is unchanged.
+    balanceReader: getBalanceCached,
+  }),
+});
 
 const SWEEP_INTERVAL_MS = 30_000;
 
@@ -70,6 +91,7 @@ async function shutdown(signal: string): Promise<void> {
   shuttingDown = true;
   log.info({ signal }, 'ledger shutting down');
   clearInterval(sweeper);
+  stopHotSnapshot();
   ruleConfig.stop();
   try {
     await app.close();

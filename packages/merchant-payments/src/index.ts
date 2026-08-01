@@ -38,6 +38,7 @@ export {
   confirmIntent,
   createIntent,
   expireStale,
+  finalizeQueuedCapture,
   loadIntent,
   oneShotCharge,
   type ConfirmInput,
@@ -45,6 +46,7 @@ export {
   type IntentDeps,
   type IntentRow,
   type OneShotInput,
+  type QueuedCaptureAccepted,
 } from './intents.ts';
 export { postRefund, type Refund } from './refunds.ts';
 export { runBatch, syncPayoutStates } from './payouts.ts';

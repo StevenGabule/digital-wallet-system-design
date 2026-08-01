@@ -19,6 +19,12 @@ import {
   type RiskGate,
 } from '@app/ledger';
 import { requireKycApproved } from '@app/kyc';
+import {
+  HotQueueUnavailableError,
+  postRouted,
+  routeFor,
+  type FinalizerArgs,
+} from '@app/hot-accounts';
 import { buildCaptureLegs, computeFeeSplit } from './fees.ts';
 import { consumeCustomerToken } from './qr.ts';
 import { getMerchantTx, type Merchant } from './merchants.ts';
@@ -431,7 +437,21 @@ export interface OneShotInput {
  * BEFORE the transaction (06's contract) — on a block no intent row exists at all, which
  * is fine: there is no partially-completed in-store payment (§5.3).
  */
-export async function oneShotCharge(input: OneShotInput, deps: IntentDeps): Promise<IntentRow> {
+/** Split 12 §5 — the ONE new outcome `POST /v1/payments` gains for a hot merchant. */
+export interface QueuedCaptureAccepted {
+  status: 'queued';
+  hotWriteId: string;
+  paymentIntentId: string;
+  transferId: string;
+  refId: string;
+  pollUrl: string;
+  acceptedAt: string;
+}
+
+export async function oneShotCharge(
+  input: OneShotInput,
+  deps: IntentDeps,
+): Promise<IntentRow | QueuedCaptureAccepted> {
   const { merchant } = input;
   if (merchant.ownerUserId === input.payerUserId) {
     throw new AppError({ code: 'payer_is_merchant_owner', httpStatus: 422, message: 'a merchant cannot pay itself' });
@@ -454,6 +474,13 @@ export async function oneShotCharge(input: OneShotInput, deps: IntentDeps): Prom
   });
   if (decision.decision === 'block') {
     throw new AppError({ code: decision.reason ?? 'risk_blocked', httpStatus: 403, message: 'this payment was declined' });
+  }
+
+  // ── Split 12 §6.2/§6.9: the capture call site. Routed only for the holdless one-shot
+  // WITHOUT a customer token — a cpm consume is in-transaction conditional work that is not
+  // declarable as data (12's plan D6), so that path stays direct and pays 02's contention.
+  if (input.cpmJti === undefined && routeFor([walletId, merchant.payoutAccountId ?? '']) !== null) {
+    return oneShotChargeQueued(input, walletId, merchant);
   }
 
   const id = newId('pi');
@@ -529,3 +556,149 @@ export async function expireStale(limit = 100): Promise<{ expired: number; holds
 }
 
 export { InsufficientFundsError };
+
+// ── Split 12 — the queued capture (07 §6.9's seam, 12's plan D6) ──────────────────────────
+
+/**
+ * The viral-merchant shape: payer cold, merchant payout account hot. The intent is parked at
+ * `processing` in the accept transaction; the consumer posts the identical capture legs and
+ * `finalizeQueuedCapture` flips the intent INSIDE the posting transaction, driven only by
+ * the declared event payload — data, never a closure.
+ */
+async function oneShotChargeQueued(
+  input: OneShotInput,
+  walletId: string,
+  merchant: Merchant,
+): Promise<IntentRow | QueuedCaptureAccepted> {
+  if (merchant.payoutAccountId == null) throw new Error('active merchant without a payout account');
+  const payoutAccountId = merchant.payoutAccountId;
+  const split = computeFeeSplit(input.amountCents, {
+    bps: merchant.feeBps,
+    fixedCents: merchant.feeFixedCents,
+  });
+  const id = newId('pi');
+  const refId = newId('ref');
+  const transactionId = newId('txn');
+  const acceptedAt = new Date().toISOString();
+
+  await withTransaction(
+    async (tx) => {
+      await requireKycApproved(input.payerUserId, { tx });
+      await tx.query(
+        `INSERT INTO payment_intents
+           (id, merchant_id, amount_cents, fee_bps, fee_fixed_cents, capture_method, channel,
+            client_secret, statement_note, payer_user_id, payer_account_id, state, expires_at)
+         VALUES ($1, $2, $3, $4, $5, 'automatic', $6, $7, $8, $9, $10, 'processing',
+                 now() + interval '60 seconds')`,
+        [
+          id, merchant.id, input.amountCents, merchant.feeBps, merchant.feeFixedCents,
+          input.channel, randomBytes(24).toString('base64url'), input.note ?? null,
+          input.payerUserId, walletId,
+        ],
+      );
+    },
+    { isolation: 'serializable' },
+  );
+
+  const legCount = split.feeCents > 0 ? 3 : 2;
+  let routed;
+  try {
+    routed = await postRouted({
+      refId,
+      legs: buildCaptureLegs({
+        payerAccountId: walletId,
+        merchantPayoutAccountId: payoutAccountId,
+        feeRevenueAccountId: FEE_REVENUE,
+        split,
+      }).map((l) => ({ ...l, amountCents: l.amountCents as Money })),
+      header: {
+        transactionId,
+        type: 'merchant_payment',
+        initiatorId: input.payerUserId,
+        counterpartyId: merchant.id,
+        amountCents: split.amountCents as Money,
+        currency: 'USD',
+        note: input.note ?? null,
+      },
+      events: [
+        {
+          type: 'merchant.payment.captured',
+          aggregateId: id,
+          payload: {
+            paymentIntentId: id,
+            refId,
+            transactionId,
+            merchantId: merchant.id,
+            payerUserId: input.payerUserId,
+            merchantOwnerUserId: merchant.ownerUserId,
+            amountCents: split.amountCents,
+            feeCents: split.feeCents,
+            netCents: split.netCents,
+            legCount,
+          },
+        },
+      ],
+      principalId: input.payerUserId,
+      kind: 'merchant_capture',
+    });
+  } catch (e) {
+    if (e instanceof HotQueueUnavailableError) {
+      // Nothing was accepted; the parked intent must not read as in-flight forever.
+      await withTransaction((tx) =>
+        tx.query(
+          `UPDATE payment_intents SET state = 'failed', failure_code = 'hot_queue_unavailable',
+                  updated_at = now() WHERE id = $1 AND state = 'processing'`,
+          [id],
+        ),
+      ).catch(() => undefined);
+    }
+    throw e;
+  }
+
+  if (routed.outcome === 'queued') {
+    return {
+      status: 'queued',
+      hotWriteId: routed.hotWriteId,
+      paymentIntentId: id,
+      transferId: transactionId,
+      refId,
+      pollUrl: `/v1/hot-writes/${routed.hotWriteId}`,
+      acceptedAt,
+    };
+  }
+  // The snapshot flipped cold inside postRouted: the capture posted directly and the
+  // finalizer already flipped the intent — return the ordinary 07 response.
+  const { rows } = await query<IntentRow>(`SELECT ${INTENT_COLUMNS} FROM payment_intents WHERE id = $1`, [id]);
+  return rows[0] as IntentRow;
+}
+
+/**
+ * Registered by the CONSUMER's (and API's) composition root as the 'merchant_capture'
+ * finalizer. Runs inside the posting transaction, fed only by the stored posting data.
+ */
+export async function finalizeQueuedCapture(tx: Tx, args: FinalizerArgs): Promise<void> {
+  const captured = args.posting.events.find((e) => e.type === 'merchant.payment.captured');
+  if (captured === undefined) return;
+  const p = captured.payload as {
+    paymentIntentId: string;
+    feeCents: number;
+    netCents: number;
+    amountCents: number;
+  };
+  if (args.outcome === 'posted') {
+    await tx.query(
+      `UPDATE payment_intents
+          SET state = 'captured', fee_cents = $2, net_cents = $3, ref_id = $4,
+              transaction_id = $5, captured_at = now(), updated_at = now()
+        WHERE id = $1 AND state = 'processing'`,
+      [p.paymentIntentId, p.feeCents, p.netCents, args.refId, args.transactionId],
+    );
+  } else {
+    await tx.query(
+      `UPDATE payment_intents
+          SET state = 'failed', failure_code = $2, updated_at = now()
+        WHERE id = $1 AND state = 'processing'`,
+      [p.paymentIntentId, args.failureCode ?? 'hot_write_failed'],
+    );
+  }
+}

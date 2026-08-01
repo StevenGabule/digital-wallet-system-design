@@ -4,7 +4,12 @@ import { query } from '@app/db';
 import { idempotent } from '@app/idempotency';
 import type { FastifyPluginAsync } from 'fastify';
 import { getBalance } from './accounts.ts';
-import { postgresWalletDirectory, type IdentityGate, type RiskGate } from './ports.ts';
+import {
+  postgresWalletDirectory,
+  type HotRouter,
+  type IdentityGate,
+  type RiskGate,
+} from './ports.ts';
 import { executeTransfer, type TransferRequest } from './transfers.ts';
 
 /**
@@ -16,22 +21,27 @@ import { executeTransfer, type TransferRequest } from './transfers.ts';
 export function ledgerRoutes(deps: {
   riskGate: RiskGate;
   identityGate: IdentityGate;
+  /** Split 12's seam; absent ⇒ every write direct, exactly 02's shipped behaviour. */
+  hotRouter?: HotRouter;
+  /** Split 12's cache-aside swap-in for GET /v1/wallets/me; defaults to 02's primary read. */
+  balanceReader?: (accountId: string) => Promise<{ availableCents: bigint; pendingCents: bigint }>;
 }): FastifyPluginAsync {
   return async (fastify) => {
     fastify.post(
       '/v1/transfers',
       { preHandler: [requireScopes('wallet:write'), idempotent()] },
-      async (request) => {
+      async (request, reply) => {
         const principal = requireAuth(request);
         const idem = request.headers['idempotency-key'];
         const device = request.headers['x-device-id'];
-        return executeTransfer(
+        const result = await executeTransfer(
           principal,
           request.body as TransferRequest,
           {
             directory: postgresWalletDirectory,
             riskGate: deps.riskGate,
             identityGate: deps.identityGate,
+            ...(deps.hotRouter !== undefined ? { hotRouter: deps.hotRouter } : {}),
           },
           {
             ...(typeof idem === 'string' ? { idempotencyKey: idem } : {}),
@@ -39,6 +49,10 @@ export function ledgerRoutes(deps: {
             ip: request.ip,
           },
         );
+        // Split 12 §5: the ONE new outcome. A direct write's 200 body is unchanged, and the
+        // 202 is stored and replayed by idempotent() like any other response.
+        if (result.status === 'queued') return reply.code(202).send(result);
+        return result;
       },
     );
 
@@ -98,10 +112,10 @@ export function ledgerRoutes(deps: {
       // 404 wallet_not_found: the principal has no wallet yet (KYC not approved).
       if (wallet === undefined) throw new NotFoundError('wallet not found');
 
-      // One row on the primary, no aggregation, no replica, no cache. That is what makes a
-      // client that just got 200 from POST /v1/transfers always see the new balance, and
-      // what buys N4's p50 < 50 ms.
-      const balance = await getBalance(wallet.id);
+      // One row on the primary, no aggregation, no replica — unless split 12's cache-aside
+      // wrapper is injected, whose version fence + awaited invalidation preserve exactly the
+      // read-your-write guarantee this comment used to claim from the primary alone.
+      const balance = await (deps.balanceReader ?? getBalance)(wallet.id);
 
       return {
         walletId: wallet.id,

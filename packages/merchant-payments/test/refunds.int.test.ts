@@ -27,7 +27,7 @@ beforeEach(async () => {
 
 async function capture(amountCents: number): Promise<IntentRow> {
   const mm = await getMerchant(m.id);
-  return run(() => oneShotCharge({ merchant: mm!, payerUserId: p.userId, amountCents, channel: 'online' }, deps));
+  return run(() => oneShotCharge({ merchant: mm!, payerUserId: p.userId, amountCents, channel: 'online' }, deps)) as Promise<IntentRow>;
 }
 
 /** Simulate 05's settled payout: drain the merchant balance to payout clearing. */

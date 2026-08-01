@@ -85,6 +85,20 @@ export interface Config {
     readonly breakSlaDays: number;
     readonly compositeWindowDays: number;
   };
+  /** Split 12 §6. Policy knobs; HOT_BALANCE_TTL_MS is a correctness parameter (§6.7), not a
+   *  performance one — it is the only bound on the crash-between-commit-and-invalidate window. */
+  readonly hot: {
+    readonly routeRefreshMs: number;
+    readonly balanceTtlMs: number;
+    readonly enqueueRecoveryMs: number;
+    readonly writeRetentionDays: number;
+    readonly promoteRetriesPerMin: number;
+    readonly promoteSustainMin: number;
+    readonly demoteWritesPerMin: number;
+    readonly demoteSustainMin: number;
+    readonly flapCooldownMin: number;
+    readonly maxAccounts: number;
+  };
 }
 
 function oneOf<T extends string>(
@@ -329,6 +343,18 @@ export async function buildConfig(
       highSeverityCents: int(source, 'RECON_HIGH_SEVERITY_CENTS', 100_000, 1),
       breakSlaDays: int(source, 'RECON_BREAK_SLA_DAYS', 5, 1),
       compositeWindowDays: int(source, 'RECON_COMPOSITE_WINDOW_DAYS', 3, 1),
+    },
+    hot: {
+      routeRefreshMs: int(source, 'HOT_ROUTE_REFRESH_MS', 1_000, 1),
+      balanceTtlMs: int(source, 'HOT_BALANCE_TTL_MS', 5_000, 1),
+      enqueueRecoveryMs: int(source, 'HOT_ENQUEUE_RECOVERY_MS', 5_000, 1),
+      writeRetentionDays: int(source, 'HOT_WRITE_RETENTION_DAYS', 7, 1),
+      promoteRetriesPerMin: int(source, 'HOT_PROMOTE_RETRIES_PER_MIN', 20, 1),
+      promoteSustainMin: int(source, 'HOT_PROMOTE_SUSTAIN_MIN', 2, 1),
+      demoteWritesPerMin: int(source, 'HOT_DEMOTE_WRITES_PER_MIN', 2, 0),
+      demoteSustainMin: int(source, 'HOT_DEMOTE_SUSTAIN_MIN', 30, 1),
+      flapCooldownMin: int(source, 'HOT_FLAP_COOLDOWN_MIN', 60, 0),
+      maxAccounts: int(source, 'HOT_MAX_ACCOUNTS', 64, 1),
     },
   };
 

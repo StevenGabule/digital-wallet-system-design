@@ -2,6 +2,7 @@ import type { Principal } from '@app/auth';
 import type { Money } from '@app/core';
 import { query } from '@app/db';
 import { RiskUnavailableError } from './errors.ts';
+import type { Leg } from './types.ts';
 
 // ── Risk (§4.6) ───────────────────────────────────────────────────────────────────────────
 
@@ -156,3 +157,45 @@ export const postgresWalletDirectory: WalletDirectory = {
     return row === undefined ? null : { userId: row.user_id, accountId: row.account_id };
   },
 };
+
+// ── Hot routing (split 12) ────────────────────────────────────────────────────────────────
+
+/**
+ * Split 12's seam, injected at the composition root exactly like `RiskGate`: `@app/ledger`
+ * cannot import `@app/hot-accounts` (which imports this package), so the transfer endpoint
+ * takes the port and `services/ledger` provides the adapter. Absent ⇒ every write is
+ * direct, which is 02's shipped behaviour unchanged.
+ */
+export interface HotRoutedHeader {
+  transactionId: string;
+  type: 'p2p_transfer';
+  initiatorId: string;
+  counterpartyId: string | null;
+  amountCents: Money;
+  currency: 'USD';
+  note: string | null;
+}
+
+export type HotRoutedOutcome =
+  | {
+      outcome: 'posted';
+      refId: string;
+      balances: Record<string, { availableCents: Money; pendingCents: Money }>;
+    }
+  | { outcome: 'queued'; hotWriteId: string; refId: string; transactionId: string | null };
+
+export interface HotRouter {
+  /** null ⇒ post directly. Otherwise the MessageGroupId this posting serializes behind. */
+  routeFor(accountIds: readonly string[]): string | null;
+  postRouted(p: {
+    refId: string;
+    legs: readonly Leg[];
+    header: HotRoutedHeader | null;
+    events: readonly { type: string; aggregateId: string; payload: unknown }[];
+    principalId: string;
+  }): Promise<HotRoutedOutcome>;
+  /** §6.5 — one INCR per participant after a contended transaction; fire-and-forget. */
+  recordContention(accountIds: readonly string[]): Promise<void>;
+  /** §6.7 — COMMIT → INCR + DEL, awaited before the HTTP response. */
+  invalidateBalances(accountIds: readonly string[]): Promise<void>;
+}

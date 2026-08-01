@@ -27,6 +27,7 @@ import {
   type CreateIntentInput,
   type IntentDeps,
   type IntentRow,
+  type QueuedCaptureAccepted,
 } from './intents.ts';
 import { mintCustomerToken, mintMerchantStatic, newQrTokenId, verifyQr } from './qr.ts';
 import { postRefund } from './refunds.ts';
@@ -275,7 +276,7 @@ export function merchantPaymentRoutes(deps: MerchantRoutesDeps): FastifyPluginAs
           ip: request.ip,
         };
 
-        let intent: IntentRow;
+        let intent: IntentRow | QueuedCaptureAccepted;
         if (body.customerToken !== undefined) {
           // Merchant scanned the customer's QR.
           requireScope(p, 'merchant:write');
@@ -327,6 +328,9 @@ export function merchantPaymentRoutes(deps: MerchantRoutesDeps): FastifyPluginAs
         } else {
           throw new ValidationError('one of qr, merchantId, customerToken is required');
         }
+
+        // Split 12 §5: the ONE new outcome — the capture was queued behind a hot account.
+        if ('hotWriteId' in intent) return reply.code(202).send(intent);
 
         const merchantName = (await getMerchant(intent.merchant_id))?.displayName;
         return reply.send({

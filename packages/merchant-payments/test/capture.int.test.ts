@@ -4,7 +4,13 @@ import { newId } from '@app/core';
 import { query, withTransaction } from '@app/db';
 import { useTestSchema } from '@app/test-support';
 import { allowAllRiskGate, ensureChartOfAccounts, getBalance } from '@app/ledger';
-import { captureIntent, confirmIntent, createIntent, oneShotCharge } from '../src/intents.ts';
+import {
+  captureIntent,
+  confirmIntent,
+  createIntent,
+  oneShotCharge,
+  type IntentRow,
+} from '../src/intents.ts';
 import { getMerchant } from '../src/merchants.ts';
 import { fund, merchant, payer, refSum, run, summedBalance, type TestMerchant } from './helpers.ts';
 
@@ -18,9 +24,10 @@ beforeEach(async () => {
 async function charge(m: TestMerchant, amountCents: number, opts: { funded?: number } = {}) {
   const p = await payer(db, { funded: opts.funded ?? amountCents });
   const mm = await getMerchant(m.id);
-  const intent = await run(() =>
+  // Cold accounts throughout this suite: the split-12 queued arm is unreachable here.
+  const intent = (await run(() =>
     oneShotCharge({ merchant: mm!, payerUserId: p.userId, amountCents, channel: 'online' }, deps),
-  );
+  )) as IntentRow;
   return { p, intent };
 }
 

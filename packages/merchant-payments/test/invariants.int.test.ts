@@ -10,6 +10,7 @@ import {
   createIntent,
   expireStale,
   oneShotCharge,
+  type IntentRow,
 } from '../src/intents.ts';
 import { getMerchant, type Merchant } from '../src/merchants.ts';
 import { postRefund } from '../src/refunds.ts';
@@ -53,9 +54,9 @@ describe('cross-cutting invariants', () => {
       const kind = rand();
       try {
         if (kind < 0.45) {
-          const intent = await run(() =>
+          const intent = (await run(() =>
             oneShotCharge({ merchant: m, payerUserId: p.userId, amountCents: amount, channel: 'online' }, deps),
-          );
+          )) as IntentRow;
           captured.push({ id: intent.id, merchant: m, owner: m.ownerUserId });
         } else if (kind < 0.7) {
           const intent = await run(() => createIntent(m, { amountCents: amount, captureMethod: 'manual' }));

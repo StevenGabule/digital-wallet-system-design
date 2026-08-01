@@ -1,5 +1,5 @@
 import { correlationId, type Money, newId, ValidationError } from '@app/core';
-import { query, type Tx, withTransaction } from '@app/db';
+import { query, SerializationFailure, type Tx, withTransaction } from '@app/db';
 import { enqueueEvent } from '@app/outbox';
 import type { Principal } from '@app/auth';
 import {
@@ -13,6 +13,7 @@ import {
 import { postEntries } from './post-entries.ts';
 import {
   assessWithDeadline,
+  type HotRouter,
   type IdentityGate,
   type RiskGate,
   type WalletDirectory,
@@ -46,6 +47,19 @@ export interface TransferDeps {
   directory: WalletDirectory;
   riskGate: RiskGate;
   identityGate: IdentityGate;
+  /** Split 12's seam, injected at the composition root. Absent ⇒ every write is direct. */
+  hotRouter?: HotRouter;
+}
+
+/** Split 12 §5 — the ONE new outcome `POST /v1/transfers` gains: the posting was queued
+ *  behind a hot account. No existing response changes. */
+export interface QueuedTransferResult {
+  status: 'queued';
+  hotWriteId: string;
+  transferId: string;
+  refId: string;
+  pollUrl: string;
+  acceptedAt: string;
 }
 
 /** Exactly one recipient selector, validated before anything else touches the database. */
@@ -181,7 +195,7 @@ export async function executeTransfer(
   body: TransferRequest,
   deps: TransferDeps,
   client: TransferClientFacts = {},
-): Promise<TransferResult> {
+): Promise<TransferResult | QueuedTransferResult> {
   const selectors = selectorCount(body);
   if (selectors !== 1) {
     throw new ValidationError('exactly one of toHandle, toPhone or toQr is required', {
@@ -264,32 +278,152 @@ export async function executeTransfer(
   });
   if (decision.decision === 'block') throw new RiskBlockedError(decision.reason);
 
-  return withTransaction(
-    async (tx: Tx) => {
-      // Evidence and entries share a fate (03 §6.5's persistence contract).
-      await screening.persist(tx);
-      const t = await executeP2PTransferInTx(tx, {
-        initiatorId: principal.userId,
-        fromUserId: principal.userId,
-        toUserId: resolved.userId,
-        amountCents: body.amountCents as Money,
-        currency: body.currency as 'USD',
-        ...(body.note !== undefined ? { note: body.note } : {}),
-        refId, // pre-minted: the screening above ran against it
-        transferId,
-      });
+  // ── Split 12 §6.2: the routing check, after 06's gate and before any transaction opens.
+  if (deps.hotRouter !== undefined) {
+    const routed = await routeTransferHot(
+      deps.hotRouter,
+      { principal, body, screening },
+      { senderAccountId: sender.id, recipient: resolved, transferId, refId },
+    );
+    if (routed !== null) return routed;
+  }
 
-      return {
-        transferId: t.transferId,
-        status: 'completed' as const,
-        amountCents: body.amountCents,
-        currency: body.currency,
-        // A RECEIPT, not a live balance — §5.1. The replay of this response returns this same
-        // number even months later, which is why GET /v1/wallets/me exists.
-        newAvailableBalanceCents: Number(t.fromAvailableCents),
-        createdAt: t.createdAt.toISOString(),
-      };
+  let attempts = 1;
+  let result: TransferResult;
+  try {
+    result = await withTransaction(
+      async (tx: Tx) => {
+        attempts = tx.attempt;
+        // Evidence and entries share a fate (03 §6.5's persistence contract).
+        await screening.persist(tx);
+        const t = await executeP2PTransferInTx(tx, {
+          initiatorId: principal.userId,
+          fromUserId: principal.userId,
+          toUserId: resolved.userId,
+          amountCents: body.amountCents as Money,
+          currency: body.currency as 'USD',
+          ...(body.note !== undefined ? { note: body.note } : {}),
+          refId, // pre-minted: the screening above ran against it
+          transferId,
+        });
+
+        return {
+          transferId: t.transferId,
+          status: 'completed' as const,
+          amountCents: body.amountCents,
+          currency: body.currency,
+          // A RECEIPT, not a live balance — §5.1. The replay of this response returns this same
+          // number even months later, which is why GET /v1/wallets/me exists.
+          newAvailableBalanceCents: Number(t.fromAvailableCents),
+          createdAt: t.createdAt.toISOString(),
+        };
+      },
+      { isolation: 'serializable' },
+    );
+  } catch (e) {
+    // Exhausted serialization retries are the auto-promotion signal (12 §6.5).
+    if (e instanceof SerializationFailure && deps.hotRouter !== undefined) {
+      void deps.hotRouter.recordContention([sender.id, resolved.accountId]).catch(() => undefined);
+    }
+    throw e;
+  }
+  if (deps.hotRouter !== undefined) {
+    if (attempts > 1) {
+      // After the transaction, never inside it; fire-and-forget (12 §6.5).
+      void deps.hotRouter.recordContention([sender.id, resolved.accountId]).catch(() => undefined);
+    }
+    // 12 §6.7: COMMIT → INCR + DEL, awaited before the response is written.
+    await deps.hotRouter.invalidateBalances([sender.id, resolved.accountId]);
+  }
+  return result;
+}
+
+/**
+ * Split 12's queued path. The sanctions evidence commits AT ACCEPT TIME in its own
+ * transaction (12's plan D5): the posting commits in another process, so the evidence
+ * cannot join it without shipping a closure, and evidence-without-entries is the safe
+ * over-recording direction. Returns null when the snapshot flipped cold and the router
+ * posted directly but this caller still owes the 02-shaped receipt.
+ */
+async function routeTransferHot(
+  router: HotRouter,
+  request: {
+    principal: Principal;
+    body: TransferRequest;
+    screening: { persist(tx: Tx): Promise<void> };
+  },
+  posting: {
+    senderAccountId: string;
+    recipient: { userId: string; accountId: string };
+    transferId: string;
+    refId: string;
+  },
+): Promise<TransferResult | QueuedTransferResult | null> {
+  const { principal, body, screening } = request;
+  const { senderAccountId, recipient, transferId, refId } = posting;
+  if (router.routeFor([senderAccountId, recipient.accountId]) === null) return null;
+
+  await withTransaction((tx) => screening.persist(tx), { isolation: 'serializable' });
+
+  const acceptedAt = new Date().toISOString();
+  const routed = await router.postRouted({
+    refId,
+    legs: [
+      { accountId: senderAccountId, direction: 'debit', amountCents: body.amountCents as Money },
+      { accountId: recipient.accountId, direction: 'credit', amountCents: body.amountCents as Money },
+    ],
+    header: {
+      transactionId: transferId,
+      type: 'p2p_transfer',
+      initiatorId: principal.userId,
+      counterpartyId: recipient.userId,
+      amountCents: body.amountCents as Money,
+      currency: 'USD',
+      note: body.note ?? null,
     },
-    { isolation: 'serializable' },
-  );
+    events: [
+      {
+        type: 'transfer.completed',
+        aggregateId: transferId,
+        payload: {
+          transferId,
+          refId,
+          type: 'p2p_transfer',
+          fromAccountId: senderAccountId,
+          toAccountId: recipient.accountId,
+          initiatorId: principal.userId,
+          counterpartyId: recipient.userId,
+          amountCents: body.amountCents,
+          currency: body.currency,
+          note: body.note ?? null,
+          // 12's plan D7: declared events are data; accept time is the honest clock here.
+          occurredAt: acceptedAt,
+        },
+      },
+    ],
+    principalId: principal.userId,
+  });
+
+  if (routed.outcome === 'queued') {
+    return {
+      status: 'queued',
+      hotWriteId: routed.hotWriteId,
+      transferId,
+      refId,
+      pollUrl: `/v1/hot-writes/${routed.hotWriteId}`,
+      acceptedAt,
+    };
+  }
+  // The snapshot flipped cold inside the router: the posting committed directly. Shape the
+  // 02 receipt from the returned balances; createdAt differs from the row's clock by the
+  // width of this function, which a receipt tolerates.
+  const senderBalance = routed.balances[senderAccountId];
+  return {
+    transferId,
+    status: 'completed',
+    amountCents: body.amountCents,
+    currency: body.currency,
+    newAvailableBalanceCents: senderBalance === undefined ? 0 : Number(senderBalance.availableCents),
+    createdAt: acceptedAt,
+  };
 }

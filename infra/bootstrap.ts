@@ -21,6 +21,7 @@ import {
 import { CreateEventBusCommand, ResourceAlreadyExistsException } from '@aws-sdk/client-eventbridge';
 import { clientConfig, disposeConfig, eventBridge, getConfig, initConfig } from '@app/config';
 import { log } from '@app/core';
+import { ensureHotWriteQueues } from '@app/hot-accounts';
 import { ensureKycResources } from '@app/kyc';
 import { ensureSettlementBucket } from '@app/rails';
 
@@ -177,6 +178,8 @@ export async function bootstrap(): Promise<void> {
   await ensureKycResources();
   // Split 04: the settlement-files bucket.
   await ensureSettlementBucket();
+  // Split 12: the hot-write FIFO queue pair.
+  await ensureHotWriteQueues();
 
   log.info({ table: idempotency.tableName, bus: outbox.busName }, 'bootstrap complete');
 }

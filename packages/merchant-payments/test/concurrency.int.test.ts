@@ -12,6 +12,7 @@ import {
   createIntent,
   expireStale,
   oneShotCharge,
+  type IntentRow,
 } from '../src/intents.ts';
 import { getMerchant, type Merchant } from '../src/merchants.ts';
 import { postRefund } from '../src/refunds.ts';
@@ -165,9 +166,9 @@ describe('concurrency (§9)', () => {
   });
 
   it('25: two refunds that together exceed the remainder → one 422, refunded_cents ≤ amount_cents', async () => {
-    const intent = await run(() =>
+    const intent = (await run(() =>
       oneShotCharge({ merchant: m, payerUserId: p.userId, amountCents: 10_000, channel: 'online' }, deps),
-    );
+    )) as IntentRow;
     const refundArgs = (ref: string) => ({
       paymentIntentId: intent.id,
       merchantRefundRef: ref,
@@ -194,9 +195,9 @@ describe('concurrency (§9)', () => {
   it('26: a refund races the payout batch → both settle coherently, nothing negative, ledger zero-sum', async () => {
     const fsId = await bankFundingSource(db, seeded.ownerUserId);
     await db.pool.query(`UPDATE merchants SET payout_funding_source_id = $2 WHERE id = $1`, [m.id, fsId]);
-    const intent = await run(() =>
+    const intent = (await run(() =>
       oneShotCharge({ merchant: m, payerUserId: p.userId, amountCents: 10_000, channel: 'online' }, deps),
-    );
+    )) as IntentRow;
 
     const results = await settle([
       run(() =>

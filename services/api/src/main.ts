@@ -23,10 +23,22 @@ import {
   syncPayoutStates,
 } from '@app/merchant-payments';
 import { requestRoutes, sweepExpiredRequests } from '@app/requests';
+import {
+  ensureHotWriteQueues,
+  hotAccountRoutes,
+  registerPostingFinalizer,
+  startHotSnapshotRefresh,
+} from '@app/hot-accounts';
+import { finalizeQueuedCapture } from '@app/merchant-payments';
 import { redis } from '@app/config';
 
 await initConfig();
 const stopMetrics = startMetricsEmitter();
+// Split 12: 07's capture call site routes through the FIFO queue when a participant is hot.
+// The finalizer registration is the composition-root move 12's plan D6 documents.
+await ensureHotWriteQueues();
+registerPostingFinalizer('merchant_capture', finalizeQueuedCapture);
+const stopHotSnapshot = startHotSnapshotRefresh();
 // Split 03 (plan D4): KYC mounts in the combined API service; the poll and document
 // sweepers run here too. Provider/screener selection is config, bound once.
 const kycDeps: KycDeps = {
@@ -51,6 +63,8 @@ const app = buildServer({
         identityGate: p2pIdentityGate({ screener: kycDeps.screener, clock: systemClock }),
       }),
     );
+    // Split 12 §5: the queued-write status poll and the operator designation surface.
+    await fastify.register(hotAccountRoutes);
   },
 });
 
@@ -94,6 +108,7 @@ async function shutdown(signal: string): Promise<void> {
   log.info({ signal }, 'api shutting down');
   clearInterval(kycSweeper);
   clearInterval(payoutBatch);
+  stopHotSnapshot();
   ruleConfig.stop();
   try {
     await app.close();
