@@ -47,6 +47,17 @@ export const ID_PREFIXES = [
   'spn',
   'evd',
   'agt',
+  // Split 11: recon files, runs, records, expectations, breaks, resolutions, drift
+  // runs, drift findings. Settlement/suspense ledger refs are DERIVED 'rcn_<24hex>'
+  // (spec §6.4), deliberately NOT newId-mintable.
+  'rcf',
+  'rcr',
+  'rrd',
+  'exp',
+  'brk',
+  'rrs',
+  'drf',
+  'dfn',
 ] as const;
 
 export type IdPrefix = (typeof ID_PREFIXES)[number];

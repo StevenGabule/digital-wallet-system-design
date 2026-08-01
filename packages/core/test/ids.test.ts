@@ -47,6 +47,15 @@ const ALL: readonly IdPrefix[] = [
   'spn',
   'evd',
   'agt',
+  // Split 11: recon files/runs/records, expectations, breaks, resolutions, drift.
+  'rcf',
+  'rcr',
+  'rrd',
+  'exp',
+  'brk',
+  'rrs',
+  'drf',
+  'dfn',
 ];
 
 describe('newId / isId', () => {
