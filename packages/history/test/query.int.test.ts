@@ -157,7 +157,14 @@ describe('§9.4 filters and pagination', () => {
 
   it('identical timestamps paginate completely on the txn_id tiebreaker', async () => {
     const v = await viewer();
-    const t = '2026-07-20T12:00:00.000Z';
+    // Any FIXED timestamp works for the tiebreaker claim, but it must (a) land in a month
+    // whose index exists and (b) be in the PAST — the query window is occurred_at < now.
+    // A hardcoded date is a month-boundary time bomb: this line first failed the day after
+    // its hardcoded month ended. max(month start, now − 1 h) satisfies both, forever.
+    const nowMs = Date.now();
+    const d = new Date(nowMs);
+    const monthStartMs = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
+    const t = new Date(Math.max(monthStartMs, nowMs - 3_600_000)).toISOString();
     await seed(v, Array.from({ length: 50 }, () => seedDoc(v, { occurred_at: t })));
     const seen = new Set<string>();
     let cursor: string | undefined;

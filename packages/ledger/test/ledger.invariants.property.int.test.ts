@@ -123,33 +123,52 @@ describe('§9.8 ledger invariants under a random operation sequence', () => {
     // 3. No user_wallet or merchant_payout ever went negative — verified by REPLAYING the
     //    entries in created_at order, not by trusting the final balance. A final balance of
     //    zero is consistent with having dipped negative and recovered.
+    //    A posting is ATOMIC: its legs share one created_at (transaction start) and commit
+    //    together, so the invariant only exists at posting BOUNDARIES. Replaying leg by leg
+    //    with random `led_` ids as the tiebreak would interleave a group's own legs (a
+    //    settle debit before its pending-release mirror) and flag a mid-transaction state
+    //    no reader can ever observe.
     const { rows: replay } = await query<{
       account_id: string;
       signed_amount_cents: string;
       state: string;
+      ref_id: string;
+      created_at: Date;
     }>(
-      `SELECT e.account_id, e.signed_amount_cents::text, e.state::text
+      `SELECT e.account_id, e.signed_amount_cents::text, e.state::text, e.ref_id, e.created_at
          FROM ledger_entries e JOIN accounts a ON a.id = e.account_id
         WHERE a.kind IN ('user_wallet', 'merchant_payout')
-        ORDER BY e.created_at, e.id`,
+        ORDER BY e.created_at, e.ref_id, e.id`,
     );
     const settled = new Map<string, bigint>();
     const pending = new Map<string, bigint>();
+    const touched = new Set<string>();
+    const assertNonNegative = (): void => {
+      for (const accountId of touched) {
+        const b = settled.get(accountId) ?? 0n;
+        const p = pending.get(accountId) ?? 0n;
+        expect(b, `seed ${SEED}: ${accountId} went negative mid-sequence`).toBeGreaterThanOrEqual(
+          0n,
+        );
+        expect(b + (p < 0n ? p : 0n), `seed ${SEED}: ${accountId} available went negative`)
+          .toBeGreaterThanOrEqual(0n);
+      }
+      touched.clear();
+    };
+    let group: string | undefined;
     for (const r of replay) {
+      const key = `${r.created_at.toISOString()}|${r.ref_id}`;
+      if (group !== undefined && key !== group) assertNonNegative();
+      group = key;
       const amount = BigInt(r.signed_amount_cents);
       if (r.state === 'settled') {
         settled.set(r.account_id, (settled.get(r.account_id) ?? 0n) + amount);
       } else {
         pending.set(r.account_id, (pending.get(r.account_id) ?? 0n) + amount);
       }
-      const b = settled.get(r.account_id) ?? 0n;
-      const p = pending.get(r.account_id) ?? 0n;
-      expect(b, `seed ${SEED}: ${r.account_id} went negative mid-sequence`).toBeGreaterThanOrEqual(
-        0n,
-      );
-      expect(b + (p < 0n ? p : 0n), `seed ${SEED}: ${r.account_id} available went negative`)
-        .toBeGreaterThanOrEqual(0n);
+      touched.add(r.account_id);
     }
+    assertNonNegative();
 
     // 4. Every ref_id group sums to zero.
     const { rows: unbalanced } = await query<{ ref_id: string }>(
