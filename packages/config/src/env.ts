@@ -78,6 +78,13 @@ export interface Config {
     readonly evidenceBucket: string;
     readonly auditExportBucket: string;
   };
+  /** Split 11 §6.2/§6.7. */
+  readonly recon: {
+    readonly fourEyesThresholdCents: number;
+    readonly highSeverityCents: number;
+    readonly breakSlaDays: number;
+    readonly compositeWindowDays: number;
+  };
 }
 
 function oneOf<T extends string>(
@@ -316,6 +323,12 @@ export async function buildConfig(
       disputeFilingWindowDays: int(source, 'SUPPORT_DISPUTE_FILING_WINDOW_DAYS', 60, 1),
       evidenceBucket: str(source, 'SUPPORT_EVIDENCE_BUCKET', 'wallet-dispute-evidence'),
       auditExportBucket: str(source, 'SUPPORT_AUDIT_EXPORT_BUCKET', 'wallet-support-audit-export'),
+    },
+    recon: {
+      fourEyesThresholdCents: int(source, 'RECON_FOUR_EYES_THRESHOLD_CENTS', 50_000, 1),
+      highSeverityCents: int(source, 'RECON_HIGH_SEVERITY_CENTS', 100_000, 1),
+      breakSlaDays: int(source, 'RECON_BREAK_SLA_DAYS', 5, 1),
+      compositeWindowDays: int(source, 'RECON_COMPOSITE_WINDOW_DAYS', 3, 1),
     },
   };
 

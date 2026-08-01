@@ -27,6 +27,7 @@ import {
   type CardRail,
   type RailOperation,
 } from '@app/rails';
+import { recordExpectation } from '@app/reconciliation';
 import { lockSaga, mapSaga, type SagaRow } from './repo.ts';
 import {
   CASHOUT_INDETERMINATE_DEADLINE_MS,
@@ -283,6 +284,28 @@ async function runPostPending(saga: MoneySaga, attempt: number): Promise<void> {
          ON CONFLICT (ref_id) DO NOTHING`,
         [fresh.txnId, txnType, fresh.initiatorId, Number(fresh.amountCents), fresh.refId],
       );
+      // 11 §4.1 (plan D3): the settlement expectation is born in the SAME transaction
+      // as the pending legs. The rail's own reference is already known — submit_rail
+      // precedes this step — so the matcher gets its P1 key from day one.
+      const { rows: railOp } = await tx.query<{ trace_number: string | null; network_reference_id: string | null }>(
+        `SELECT trace_number, network_reference_id FROM rail_operations WHERE id = $1`,
+        [fresh.railReference],
+      );
+      const railRef = fresh.rail === 'bank'
+        ? railOp[0]?.trace_number
+        : railOp[0]?.network_reference_id;
+      await recordExpectation(tx, {
+        refId: fresh.refId,
+        clearingAccountId: fresh.kind === 'topup' ? fresh.sourceAccountId : fresh.destinationAccountId,
+        rail: fresh.rail === 'bank' ? 'bank_ach' : 'card_network',
+        direction: fresh.kind === 'topup' ? 'inbound' : 'outbound',
+        amountCents: fresh.amountCents,
+        counterpartyRef: fresh.fundingSourceId,
+        railReference: railRef ?? undefined,
+        // ponytail: fixed SLAs (ACH T+2 business ≤ 4 calendar days, card T+3); a real
+        // rail calendar replaces these when one exists.
+        expectedBy: new Date(Date.now() + (fresh.rail === 'bank' ? 4 : 3) * 86_400_000),
+      });
       await finishStep(tx, saga.id, 'post_pending', attempt, 'succeeded');
       await tx.query(
         `UPDATE money_sagas SET status = 'pending_settlement', next_attempt_at = NULL,

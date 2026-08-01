@@ -241,6 +241,7 @@ export const PAN_ALLOWLIST: PanAllowlistEntry[] = [
   { table: 'settlement_expectations', column: 'counterparty_ref', reason: 'funding-source token reference, never a PAN', guardedBy: 'contains_pan_like CHECK on the column' },
   { table: 'recon_breaks', column: 'suspense_ref_id', reason: 'derived rcn_<hex> ledger ref', guardedBy: 'ref shape by construction + Luhn live sweep' },
   { table: 'recon_breaks', column: 'assignee_id', reason: 'code-generated prefixed id; the generator never emits bare digit runs', guardedBy: 'id shape by construction + Luhn live sweep' },
+  { table: 'recon_breaks', column: 'pending_action', reason: 'proposed resolution parked for four-eyes: action, ids, cents, note', guardedBy: 'contains_pan_like CHECK + panGuard on the resolve route' },
   { table: 'recon_resolutions', column: 'actor_id', reason: 'code-generated prefixed id; the generator never emits bare digit runs', guardedBy: 'id shape by construction + Luhn live sweep' },
   { table: 'recon_resolutions', column: 'approver_id', reason: 'code-generated prefixed id; the generator never emits bare digit runs', guardedBy: 'id shape by construction + Luhn live sweep' },
   { table: 'recon_resolutions', column: 'target_account_id', reason: 'code-generated prefixed id; the generator never emits bare digit runs', guardedBy: 'id shape by construction + Luhn live sweep' },

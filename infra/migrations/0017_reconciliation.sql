@@ -8,6 +8,13 @@
 --   Id columns use the repo's LIKE-prefix convention; ledger refs minted by this
 --   split are derived 'rcn_<24 hex>' (spec §6.4), CHECK-pinned on recon_postings.
 
+-- 02's ledger admits a second ref vocabulary: 11's derived reconciliation refs
+-- (rcn_<24 hex>, spec §6.4 — deterministic, never minted). Everything else about the
+-- entries contract is untouched.
+ALTER TABLE ledger_entries DROP CONSTRAINT chk_entries_ref_prefix;
+ALTER TABLE ledger_entries ADD CONSTRAINT chk_entries_ref_prefix
+  CHECK (ref_id LIKE 'ref\_%' OR ref_id ~ '^rcn_[0-9a-f]{24}(_settle|_release)?$');
+
 -- ── 3.1 settlement files: the unit of idempotence ─────────────────────────────────────────
 CREATE TABLE recon_files (
   id                TEXT PRIMARY KEY CHECK (id LIKE 'rcf\_%'),
@@ -144,7 +151,8 @@ CREATE TABLE recon_breaks (
                       'stale_pending')),
   rail              TEXT NOT NULL CHECK (rail IN ('bank_ach','card_network')),
   business_date     DATE NOT NULL,                 -- ages against this, never arrival date
-  detected_by_run_id TEXT NOT NULL REFERENCES recon_file_runs(id),
+  -- NULL only for the sweeper's stale_pending breaks: no file, no run (plan D8).
+  detected_by_run_id TEXT REFERENCES recon_file_runs(id),
   record_id         TEXT REFERENCES recon_records(id),
   expectation_id    TEXT REFERENCES settlement_expectations(id),
   amount_cents      BIGINT NOT NULL CHECK (amount_cents > 0),
@@ -155,9 +163,16 @@ CREATE TABLE recon_breaks (
                       CHECK (state IN ('open','assigned','pending_approval','resolved','auto_resolved')),
   assignee_id       TEXT,
   version           INTEGER NOT NULL DEFAULT 1,    -- optimistic lock for the two-operator race
+  -- The four-eyes parking spot (plan D9): the proposed resolution waits here until a
+  -- second operator approves; recon_resolutions stays strictly one-row-per-break.
+  pending_action    JSONB CHECK (pending_action IS NULL OR NOT contains_pan_like(pending_action::text)),
   opened_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
   resolved_at       TIMESTAMPTZ,
+  CONSTRAINT recon_breaks_pending_action_state
+    CHECK ((state = 'pending_approval') = (pending_action IS NOT NULL)),
   CONSTRAINT recon_breaks_has_a_side CHECK (record_id IS NOT NULL OR expectation_id IS NOT NULL),
+  CONSTRAINT recon_breaks_sweeper_or_run
+    CHECK (detected_by_run_id IS NOT NULL OR classification = 'stale_pending'),
   CONSTRAINT recon_breaks_mismatch_has_delta
     CHECK ((classification = 'amount_mismatch') = (delta_cents IS NOT NULL)),
   CONSTRAINT recon_breaks_resolved_ts
