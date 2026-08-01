@@ -19,3 +19,8 @@ export {
 } from './settle.ts';
 export { ingestSettlementFile, type IngestFaults } from './ingest.ts';
 export { runNightlyIngest, sweepAgedBreaks, sweepStalePending } from './nightly.ts';
+export {
+  approveResolution, assignBreak, getBreak, listBreaks, resolveBreak, type BreakSummary,
+} from './breaks.ts';
+export { runDriftCheck, type DriftCheckResult, type DriftFinding } from './drift.ts';
+export { reconRoutes } from './routes.ts';

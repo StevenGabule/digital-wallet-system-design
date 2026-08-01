@@ -1,0 +1,13 @@
+{
+  "name": "@app/service-reconciliation",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@app/config": "*",
+    "@app/core": "*",
+    "@app/db": "*",
+    "@app/http": "*",
+    "@app/rails": "*",
+    "@app/reconciliation": "*"
+  }
+}

@@ -215,9 +215,14 @@ CREATE FUNCTION create_sanctions_partition(month_start date) RETURNS void
       part, from_ts, to_ts);
   END $$;
 
--- 4 months of runway, matching 02's seed.
+-- 4 months of runway forward, matching 02's seed — plus 6 months BACK: screening
+-- evidence is backdated by replays and by 03's frozen test clocks (July 2026), and a
+-- fresh environment must accept those rows. Found the hard way on 2026-08-01, when
+-- "now()" rolled past the frozen clocks' month and every July insert lost its
+-- partition. Re-arms if the frozen clocks fall more than 6 months behind the calendar;
+-- the durable fix is relative clocks in 03's suites.
 SELECT create_sanctions_partition((date_trunc('month', now())::date + (n || ' month')::interval)::date)
-  FROM generate_series(0, 3) AS n;
+  FROM generate_series(-6, 3) AS n;
 
 CREATE TABLE aml_cases (
   id           TEXT        PRIMARY KEY,

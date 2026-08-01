@@ -7,11 +7,12 @@ vi.setConfig({ testTimeout: 60_000 });
 import { useTestSchema } from '@app/test-support';
 import { ensureChartOfAccounts } from '@app/ledger';
 import { ensureSettlementBucket } from '@app/rails';
+import { attachRailReference } from '../src/expectations.ts';
 import { ingestSettlementFile } from '../src/ingest.ts';
-import { sweepStalePending } from '../src/nightly.ts';
+import { sweepAgedBreaks, sweepStalePending } from '../src/nightly.ts';
 import { RunInProgress } from '../src/types.ts';
 import {
-  achFile, achRow, balances, cardFile, cardSale, codeOf, nextTrace, pendingTopup, run, uploadFile,
+  achFile, achRow, balances, cardFile, cardSale, codeOf, inTx, nextTrace, pendingTopup, run, uploadFile,
 } from './helpers.ts';
 
 const db = useTestSchema();
@@ -317,5 +318,28 @@ describe('errors carry stable codes', () => {
     const e = new RunInProgress('rcf_x');
     expect(codeOf(e)).toBe('run_in_progress');
     expect((e as unknown as { httpStatus: number }).httpStatus).toBe(409);
+  });
+
+  it('attachRailReference: same value no-op, different value rail_reference_conflict', async () => {
+    const exp = await pendingTopup(db, { amount: 100 });
+    await inTx((tx) => attachRailReference(tx, { refId: exp.refId, railReference: exp.trace }));
+    await expect(
+      inTx((tx) => attachRailReference(tx, { refId: exp.refId, railReference: 'someone_elses_trace' })),
+    ).rejects.toMatchObject({ code: 'rail_reference_conflict' });
+  });
+
+  it('break aging uses business date: an old break raises recon.break.aged', async () => {
+    const exp = await pendingTopup(db, { amount: 777, expectedBy: new Date(Date.now() - 1_000) });
+    await run(() => sweepStalePending({ asOf: new Date() }));
+    // A file three days late cannot launder the age — backdate the business date.
+    await db.pool.query(
+      `UPDATE recon_breaks SET business_date = business_date - interval '10 days'
+        WHERE expectation_id = $1`, [exp.expectationId]);
+    const { aged } = await run(() => sweepAgedBreaks({ asOf: new Date() }));
+    expect(aged).toBeGreaterThanOrEqual(1);
+    const { rows } = await db.pool.query<{ payload: { breakId: string; ageDays: number } }>(
+      `SELECT payload FROM outbox_events WHERE type = 'recon.break.aged'`);
+    const mine = rows.map((r) => r.payload).find((p) => p.ageDays >= 10);
+    expect(mine?.ageDays).toBeGreaterThanOrEqual(10);
   });
 });

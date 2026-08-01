@@ -44,6 +44,26 @@ Service `services/reconciliation`; routes mounted at `/v1/ops/reconciliation`.
 (`{rail}/{fileType}/{businessDate}/…`); missing-file detection compares against the rails'
 expected cadence. The §6.1 04:15/06:00 cron split rides the service tick.
 
+**D8 — sweeper breaks have no run.** `stale_pending` comes from `sweepStalePending`,
+not a file run, so `detected_by_run_id` is nullable exactly for that class
+(`recon_breaks_sweeper_or_run` CHECK pins it).
+
+**D9 — four-eyes parks the proposal on the break.** `recon_resolutions` is strictly
+one-immutable-row-per-break, so a pending proposal cannot live there;
+`recon_breaks.pending_action` (jsonb, CHECK-tied to `state = 'pending_approval'`,
+PAN-guarded) holds it until the second operator approves.
+
+**D10 — build-time discoveries.** 02's `chk_entries_ref_prefix` learns the `rcn_` ref
+vocabulary (the only ledger-contract touch). Returns never enter matching passes — a
+return carries the SAME trace as the movement it undoes and would otherwise settle an
+expectation the rail just bounced. The settlement CSV's `returned` rows are skipped
+(the NACHA file, with R-codes, is the single return source — else one return ingests
+twice as two different normalized records). `postings_made` increments in each
+posting's own transaction so a crashed attempt keeps its count. The drift checker
+skips non-quiescent accounts (entries inside the settling lag) — comparing an older
+sum against a live cache is a false positive by construction; they are checked on the
+next quiet night, checkpoints untouched.
+
 ## 2. Stages
 
 - **A** — migration 0017 (eight tables, §3 verbatim modulo D6); prefix re-pin; pure core:
