@@ -5,3 +5,6 @@ node_modules/
 
 # deep-implement scratch: staged diffs are redundant with git history
 01-foundation/implementation/code_review/*-diff.md
+
+# split 13 coverage audit input (regenerated every npm test)
+.vitest-report.json

@@ -4,7 +4,7 @@
  * The same tick drains recorded-but-unapplied webhooks (plan §2: the poller IS the fast
  * path at 250 ms) and extends saga holds (T18).
  */
-import { log, newId, runWithContext } from '@app/core';
+import { currentContext, enterWithContext, log, newId, runWithContext } from '@app/core';
 import { query, withTransaction } from '@app/db';
 import { enqueueEvent } from '@app/outbox';
 import { decideNextAction } from './decide.ts';
@@ -57,6 +57,12 @@ export async function runDueSagas(
     await runWithContext({ correlationId: newId('req'), requestId: newId('req') }, async () => {
       const saga = await loadSaga(sagaId);
       if (saga === null) return;
+      // §6.1 (13's conformance fix): the turn runs under the SAGA's causal id — one
+      // correlation per chain, minted once by the originating request, never re-minted.
+      const ctx = currentContext();
+      if (saga.correlationId !== null && ctx !== undefined) {
+        enterWithContext({ ...ctx, correlationId: saga.correlationId });
+      }
       await extendHoldIfNeeded(sagaId);
       const steps = await loadSteps(sagaId);
       const action = decideNextAction(saga, steps, decisionNow);
@@ -148,6 +154,7 @@ export async function drainWebhookEvents(limit = 50): Promise<number> {
   let applied = 0;
   for (const row of rows) {
     await runWithContext({ correlationId: newId('req'), requestId: newId('req') }, async () => {
+      // The apply step re-enters the saga's causal id below, once resolved (webhooks.ts).
       try {
         await applyWebhookEvent(row.provider, row.provider_event_id);
         applied += 1;

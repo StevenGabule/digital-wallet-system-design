@@ -22,6 +22,12 @@ import {
   routeFor,
   startHotSnapshotRefresh,
 } from '@app/hot-accounts';
+import {
+  observabilityPlugin,
+  readinessRoutes,
+  startSloFlusher,
+  startSpanFlusher,
+} from '@app/observability';
 import { createRiskGate, createRuleConfigCache } from '@app/risk';
 
 await initConfig();
@@ -38,14 +44,25 @@ await ruleConfig.start();
 const riskGate = createRiskGate({ redis: redis(), config: ruleConfig, clock: systemClock });
 // Split 03's real identity gate, replacing the allow-all it shipped against (plan D3).
 const identityGate = p2pIdentityGate({ screener: screenerFromConfig(), clock: systemClock });
+const stopSpanFlusher = startSpanFlusher();
+const stopSloFlusher = startSloFlusher(getConfig().ops.sloFlushMs);
 const app = buildServer({
-  routes: ledgerRoutes({
-    riskGate,
-    identityGate,
-    hotRouter: { routeFor, postRouted, recordContention, invalidateBalances },
-    // Split 12 §4: the cache-aside swap for GET /v1/wallets/me. 02's getBalance is unchanged.
-    balanceReader: getBalanceCached,
-  }),
+  routes: async (fastify) => {
+    // Split 13: edge enforcement + root span + api SLI at the composition root.
+    await fastify.register(observabilityPlugin);
+    await fastify.register(
+      readinessRoutes({ service: 'ledger', checks: ['postgres', 'dynamodb', 'redis'] }),
+    );
+    await fastify.register(
+      ledgerRoutes({
+        riskGate,
+        identityGate,
+        hotRouter: { routeFor, postRouted, recordContention, invalidateBalances },
+        // Split 12 §4: the cache-aside swap for GET /v1/wallets/me. 02's getBalance is unchanged.
+        balanceReader: getBalanceCached,
+      }),
+    );
+  },
 });
 
 const SWEEP_INTERVAL_MS = 30_000;
@@ -92,6 +109,8 @@ async function shutdown(signal: string): Promise<void> {
   log.info({ signal }, 'ledger shutting down');
   clearInterval(sweeper);
   stopHotSnapshot();
+  stopSpanFlusher();
+  stopSloFlusher();
   ruleConfig.stop();
   try {
     await app.close();

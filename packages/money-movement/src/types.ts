@@ -46,6 +46,8 @@ export interface MoneySaga {
   readonly deadlineAt: Date | null;
   readonly createdAt: Date;
   readonly terminalAt: Date | null;
+  /** The originating request's id — §6.1: minted once, never re-minted mid-chain. */
+  readonly correlationId: string | null;
 }
 
 export type SagaStep =

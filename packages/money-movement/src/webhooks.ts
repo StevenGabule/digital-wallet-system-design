@@ -4,7 +4,7 @@
  */
 import { createHash } from 'node:crypto';
 import { getConfig } from '@app/config';
-import { AppError, log } from '@app/core';
+import { AppError, currentContext, enterWithContext, log } from '@app/core';
 import { query, withTransaction } from '@app/db';
 import { enqueueEvent } from '@app/outbox';
 import { containsLuhnValidPan, verifyRailSignature, SystemRailClock, type RailClock } from '@app/rails';
@@ -82,7 +82,7 @@ export async function receiveWebhook(
   const bodySha = createHash('sha256').update(w.rawBody).digest('hex');
 
   return withTransaction(async (tx) => {
-    const { rowCount } = await tx.query(
+    const inserted = await tx.query<{ saga_id: string | null }>(
       `INSERT INTO webhook_events
          (provider, provider_event_id, status, event_type, rail_reference, saga_id,
           outcome_rank, body_sha256, signature_header, return_code, amount_cents, provider_sent_at)
@@ -91,7 +91,8 @@ export async function receiveWebhook(
          FROM (SELECT $4::text AS ref) r
          LEFT JOIN money_sagas s ON s.rail = CASE WHEN $1 = 'ach' THEN 'bank'::saga_rail ELSE 'card'::saga_rail END
                                 AND s.rail_reference = r.ref
-       ON CONFLICT (provider, provider_event_id) DO NOTHING`,
+       ON CONFLICT (provider, provider_event_id) DO NOTHING
+       RETURNING saga_id`,
       [
         w.provider,
         eventId,
@@ -105,7 +106,7 @@ export async function receiveWebhook(
         parsed.occurredAt !== undefined ? new Date(String(parsed.occurredAt)) : null,
       ],
     );
-    if ((rowCount ?? 0) === 0) {
+    if ((inserted.rowCount ?? 0) === 0) {
       const { rows } = await tx.query<{ status: string }>(
         `SELECT status FROM webhook_events WHERE provider = $1 AND provider_event_id = $2`,
         [w.provider, eventId],
@@ -122,7 +123,13 @@ export async function receiveWebhook(
     await enqueueEvent(tx, {
       type: 'rail.event_received',
       aggregateId: eventId,
-      payload: { provider: w.provider, providerEventId: eventId, eventType: type },
+      // sagaId: the §7 shape 13's hop-7 rejoin keys on — resolved by the INSERT above.
+      payload: {
+        provider: w.provider,
+        providerEventId: eventId,
+        eventType: type,
+        sagaId: inserted.rows[0]?.saga_id ?? null,
+      },
     });
     return { outcome: 'accepted' as const, eventId };
   });
@@ -167,6 +174,14 @@ export async function applyWebhookEvent(
         return;
       }
       const saga = await lockSaga(tx, event.saga_id);
+      // §6.1 (13's conformance fix): everything this apply writes — postings, events,
+      // audit rows — belongs to the saga's one causal chain. The GUCs were set at BEGIN
+      // from the drain loop's minted id; re-issue them for this transaction.
+      const ctx = currentContext();
+      if (saga.correlationId !== null && ctx !== undefined) {
+        enterWithContext({ ...ctx, correlationId: saga.correlationId });
+        await tx.query(`SELECT set_config('wallet.correlation_id', $1, true)`, [saga.correlationId]);
+      }
 
       // T11 — a chargeback on a settled saga is recorded and RELAYED, never applied to the
       // ledger here; 10 owns what happens next.

@@ -99,6 +99,19 @@ export interface Config {
     readonly flapCooldownMin: number;
     readonly maxAccounts: number;
   };
+  /** Split 13 §4/§6. */
+  readonly ops: {
+    readonly modeCacheMs: number;
+    readonly sloFlushMs: number;
+    readonly spanRetentionDays: number;
+    readonly sloRetentionDays: number;
+    readonly alarmRefireMinutes: number;
+    /** Head sampling, 0–100 percent (1.0 ⇒ 100 in Compose and tests). */
+    readonly traceSamplePct: number;
+    readonly gitSha: string;
+    readonly suspenseAlarmCents: number;
+    readonly fraudFreezeSpike: number;
+  };
 }
 
 function oneOf<T extends string>(
@@ -355,6 +368,19 @@ export async function buildConfig(
       demoteSustainMin: int(source, 'HOT_DEMOTE_SUSTAIN_MIN', 30, 1),
       flapCooldownMin: int(source, 'HOT_FLAP_COOLDOWN_MIN', 60, 0),
       maxAccounts: int(source, 'HOT_MAX_ACCOUNTS', 64, 1),
+    },
+    ops: {
+      modeCacheMs: int(source, 'MODE_CACHE_MS', 1_000, 1),
+      sloFlushMs: int(source, 'SLO_FLUSH_MS', 10_000, 1),
+      spanRetentionDays: int(source, 'OPS_SPAN_RETENTION_DAYS', 7, 1),
+      // 90 — one quarter: an availability number computed over less than the reporting
+      // window is not an availability number (§3.2).
+      sloRetentionDays: int(source, 'OPS_SLO_RETENTION_DAYS', 90, 1),
+      alarmRefireMinutes: int(source, 'ALARM_REFIRE_MINUTES', 60, 1),
+      traceSamplePct: int(source, 'TRACE_SAMPLE_PCT', 100, 0, 100),
+      gitSha: str(source, 'GIT_SHA', 'dev'),
+      suspenseAlarmCents: int(source, 'SUSPENSE_ALARM_CENTS', 1_000_000, 1),
+      fraudFreezeSpike: int(source, 'FRAUD_FREEZE_SPIKE', 10, 1),
     },
   };
 

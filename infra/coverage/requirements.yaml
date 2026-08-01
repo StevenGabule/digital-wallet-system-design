@@ -1,0 +1,319 @@
+# Split 13 §6.7 — the requirement → split → discharging-test map. Reviewed like code.
+# Test names are Vitest fullNames ("suite > name"), NEVER file paths: a renamed test is a
+# deliberate act and must force a map edit. Gap rows carry `gap:` so closing one is a
+# deliberate edit; the spec's original GAP-2/3/4/5/6/7 are CLOSED in this repository (see
+# 13-observability-audit/plan.md D12) — N4 gained a named latency test in 09, 12 shipped,
+# N9/M2/N1/N6 are declared shared below, AML/SAR moved to X10, and the freeze primitive
+# resolved to 10's mechanism with 06's scorer calling it.
+
+- id: F1
+  statement: Onboard a user with identity verification (KYC) before any funds can move
+  disposition: owned
+  claims:
+    - split: 03-identity-kyc
+      role: sole
+      tests:
+        - "screenMovement > gates BOTH parties: an unverified counterparty throws with ITS id"
+        - "provider outcomes (§8 of the requirements: all four drivable) > approve: submit → pending → poller → approved; gate passes; one kyc.approved"
+- id: F2
+  statement: Link a bank account and a debit card
+  disposition: owned
+  claims:
+    - split: 04-funding-sources
+      role: sole
+      tests:
+        - "linking > card link stores only token/brand/last4/expiry; the response never carries the token"
+        - "linking > instant bank verification activates immediately; micro-deposit sits pending and unusable"
+- id: F3
+  statement: Custodial balance, real time
+  disposition: owned
+  claims:
+    - split: 02-ledger-core
+      role: sole
+      tests:
+        - "§5.1 POST /v1/transfers > newAvailableBalanceCents matches a subsequent GET /v1/wallets/me"
+- id: F4
+  statement: Top-up from bank or card
+  disposition: owned
+  claims:
+    - split: 05-external-money-movement
+      role: sole
+      tests:
+        - "top-up (F4) > settles a bank top-up end to end: pending until the webhook, then available"
+- id: F5
+  statement: Cash-out to bank
+  disposition: owned
+  claims:
+    - split: 05-external-money-movement
+      role: sole
+      tests:
+        - "cash-out (F5) > settles end to end; an in-flight cash-out is NOT pending, it is gone from available"
+- id: F6
+  statement: P2P by handle, phone or QR
+  disposition: owned
+  claims:
+    - split: 02-ledger-core
+      role: sole
+      tests:
+        - "§5.1 POST /v1/transfers > resolves by handle, by phone and by QR to the same recipient"
+- id: F7
+  statement: Merchant QR and online checkout
+  disposition: owned
+  claims:
+    - split: 07-merchant-payments
+      role: sole
+      tests:
+        - "capture posting (§6.2) > 16: three-leg capture sums to zero per ref_id and re-summed entries match balance_cents"
+- id: F8
+  statement: Request money / split a bill
+  disposition: owned
+  claims:
+    - split: 08-requests-split-bill
+      role: sole
+      tests:
+        - "acceptance (8–13) > 8: accept moves the money — two legs, one ref, balances updated, transfer_id set"
+        - "concurrency (§6.4, §8) > 14: two siblings accept simultaneously → both land, requester credited share₁+share₂, two refs"
+- id: F9
+  statement: History and statements
+  disposition: owned
+  claims:
+    - split: 09-read-side
+      role: sole
+      tests:
+        - "§9.4 filters and pagination > cursor pagination is stable under concurrent writes — no dupes, no skips, no head drift"
+        - "§9.7 statements > generated from Postgres — opening + Σ = closing, integer cents, both directions"
+- id: F10
+  statement: Real-time notification for every balance-changing event
+  disposition: owned
+  claims:
+    - split: 09-read-side
+      role: sole
+      tests:
+        - "§9.6 preferences and suppression > in_app cannot be disabled: every channel off still writes the inbox row"
+- id: F11
+  statement: Fraud and risk screening on every money-moving action
+  disposition: owned
+  claims:
+    - split: 06-risk-fraud
+      role: sole
+      tests:
+        - "the 50 ms budget (§6.4) > holds its own budget: 500 warm assessments, p50 ≤ 5 ms, p99 ≤ 50 ms, zero fail-opens"
+        - "the async scorer > freeze e2e: D1+D3+D4 score ≥ 80 → frozen → the NEXT /v1/transfers blocks account_frozen"
+- id: F12
+  statement: Support tooling to dispute, freeze or reverse
+  disposition: owned
+  claims:
+    - split: 10-disputes-support-ops
+      role: sole
+      tests:
+        - "§9.2 a reversal never mutates the original entries > row-hash before and after a full reversal: byte-identical, same count; sums to zero; header flips"
+        - "§9.6 the freeze > frozen blocks a plain debit at both layers; credits and reversals pass; freezes stack"
+- id: N1
+  statement: Ledger correctness — zero lost or duplicated funds
+  disposition: shared
+  claims:
+    - split: 02-ledger-core
+      role: structural — the in-transaction invariant, DB-enforced
+      tests:
+        - "§9.8 ledger invariants under a random operation sequence > holds all five invariants after 500 mixed operations"
+    - split: 11-reconciliation
+      role: external — the nightly resum-vs-materialized drift alarm
+      tests:
+        - "§6.10 drift detection > CATCHES an injected drift — the check has teeth"
+- id: N2
+  statement: No acknowledged write lost
+  disposition: owned
+  claims:
+    - split: 01-foundation
+      role: sole
+      tests:
+        - "TxInDoubt > a connection killed DURING COMMIT yields TxInDoubt, not TxRolledBack, with no retry"
+        - "at-least-once delivery > redelivers a byte-identical event_id after the claim timeout"
+- id: N3
+  statement: Money-movement latency p50 < 200 ms, p99 < 800 ms
+  disposition: owned
+  gap: "GAP-1 — no split owns the money-movement latency assertion; proposal: assign to 02 in the shape of 09's N4 smoke"
+  claims:
+    - split: 02-ledger-core
+      role: proposed owner — the budget belongs with the write path
+- id: N4
+  statement: Read latency p50 < 50 ms, p99 < 150 ms
+  disposition: owned
+  claims:
+    - split: 09-read-side
+      role: sole
+      tests:
+        - "N4 smoke (plan D8) > seeded index: p50 < 50 ms, p99 < 150 ms over 200 requests"
+- id: N5
+  statement: 99.95% API, 99.99% ledger writes — measured
+  disposition: owned
+  claims:
+    - split: 13-observability-audit
+      role: sole
+      tests:
+        - "availability (§6.6) > ratio and errorBudgetRemainingRatio arithmetic at, above and below target"
+- id: N6
+  statement: Strong on the ledger, eventual elsewhere
+  disposition: shared
+  claims:
+    - split: 02-ledger-core
+      role: strong — balance, single-transaction read-your-write
+      tests:
+        - "§5.1 POST /v1/transfers > newAvailableBalanceCents matches a subsequent GET /v1/wallets/me"
+    - split: 09-read-side
+      role: eventual — index lag under 5 s
+      tests:
+        - "§9.3 the consistency contract > lag from ledger commit to searchable is under 5 s — the executable §5.4 contract"
+- id: N7
+  statement: Every money-moving request retryable
+  disposition: owned
+  claims:
+    - split: 01-foundation
+      role: sole
+      tests:
+        - "M3: two identical concurrent requests > yields exactly one 200, one 409, and ONE handler execution — 50 times"
+- id: N8
+  statement: Every balance change → one immutable audit record
+  disposition: owned
+  claims:
+    - split: 13-observability-audit
+      role: sole
+      tests:
+        - "the audit store (§9.4) > every ledger_entries row has exactly one audit row over a randomized 500-op mixed run, none unattributed"
+- id: N9
+  statement: KYC/AML enforced; PCI-DSS SAQ-A
+  disposition: shared
+  claims:
+    - split: 03-identity-kyc
+      role: KYC/AML — screening on every movement
+      tests:
+        - "02’s P2P path through the real seam (plan D3) > approved → approved completes; every posted ref_id carries a screening row per counterparty"
+    - split: 04-funding-sources
+      role: PCI — no PAN storable, via M6
+      tests:
+        - "the no-PAN schema walk (M6) > no column in the live schema can hold a PAN"
+- id: N10
+  statement: API scales linearly; ledger by shard; hot accounts mitigated
+  disposition: owned
+  claims:
+    - split: 12-hot-accounts
+      role: sole
+      tests:
+        - "hot-account concurrency (§9) > the same load without promotion is also correct (control)"
+- id: M1
+  statement: Ledger store choice (Postgres/Aurora)
+  disposition: owned
+  claims:
+    - split: 02-ledger-core
+      role: sole
+      tests:
+        - "migrate() into a fresh schema > applies every migration in numeric order and reports them"
+- id: M2
+  statement: Double-entry, balanced legs
+  disposition: shared
+  claims:
+    - split: 02-ledger-core
+      role: invariant — legs sum to zero, DB-enforced
+      tests:
+        - "§9.1 ledger schema > balanced legs > rejects an unbalanced ref_id at COMMIT and persists zero rows"
+    - split: 07-merchant-payments
+      role: construction — the three-leg fee split that makes ≥2 legs necessary
+      tests:
+        - "capture posting (§6.2) > 16: three-leg capture sums to zero per ref_id and re-summed entries match balance_cents"
+- id: M3
+  statement: Idempotency under concurrency
+  disposition: owned
+  claims:
+    - split: 01-foundation
+      role: sole
+      tests:
+        - "M3: two identical concurrent requests > yields exactly one 200, one 409, and ONE handler execution — 50 times"
+- id: M4
+  statement: Saga across an external rail
+  disposition: owned
+  claims:
+    - split: 05-external-money-movement
+      role: sole
+      tests:
+        - "top-up (F4) > abandons an indeterminate top-up at 15 minutes; a LATE settlement parks, ledger untouched"
+- id: M5
+  statement: Risk at two speeds, 50 ms budget
+  disposition: owned
+  claims:
+    - split: 06-risk-fraud
+      role: sole
+      tests:
+        - "the 50 ms budget (§6.4) > aborts deterministically: a 60 ms Redis stall → allow, fail_open, inside ~50–80 ms"
+- id: M6
+  statement: PCI scope minimized
+  disposition: owned
+  claims:
+    - split: 04-funding-sources
+      role: sole
+      tests:
+        - "the no-PAN schema walk (M6) > no column in the live schema can hold a PAN"
+        - "the no-PAN schema walk (M6) > adding an unconstrained text column fails the walk (the test CAN fail)"
+- id: M7
+  statement: Reconciliation, re-runnable
+  disposition: owned
+  claims:
+    - split: 11-reconciliation
+      role: sole
+      tests:
+        - "§9 headline — re-running the same file produces no additional postings > mixed population: attempt 2 is a structural no_op, byte-identical balances"
+- id: M8
+  statement: Hot accounts, FIFO serialization
+  disposition: owned
+  claims:
+    - split: 12-hot-accounts
+      role: sole
+      tests:
+        - "hot-account concurrency (§9) > N concurrent credits to one hot account produce the correct final balance with no deadlock"
+- id: M9
+  statement: Corrections as reversing entries
+  disposition: owned
+  claims:
+    - split: 10-disputes-support-ops
+      role: sole
+      tests:
+        - "§9.2 a reversal never mutates the original entries > row-hash before and after a full reversal: byte-identical, same count; sums to zero; header flips"
+- id: X1
+  statement: No cryptocurrency or blockchain custody
+  disposition: excluded
+  claims: []
+- id: X2
+  statement: No lending or credit
+  disposition: excluded
+  claims: []
+- id: X3
+  statement: No card issuing
+  disposition: excluded
+  claims: []
+- id: X4
+  statement: USD only
+  disposition: excluded
+  claims: []
+- id: X5
+  statement: No POS or inventory surface
+  disposition: excluded
+  claims: []
+- id: X6
+  statement: No ML model or feature store
+  disposition: excluded
+  claims: []
+- id: X7
+  statement: No multi-region topology
+  disposition: excluded
+  claims: []
+- id: X8
+  statement: No client bundle
+  disposition: excluded
+  claims: []
+- id: X9
+  statement: No cost model
+  disposition: excluded
+  claims: []
+- id: X10
+  statement: No AML case management / SAR filing workflow (evidence substrate only)
+  disposition: excluded
+  claims: []

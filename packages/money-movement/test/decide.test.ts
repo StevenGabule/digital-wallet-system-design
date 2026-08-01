@@ -10,6 +10,7 @@ const PAST = new Date(NOW.getTime() - 60_000);
 function saga(overrides: Partial<MoneySaga>): MoneySaga {
   return {
     id: 'sag_x',
+    correlationId: 'req_fixture',
     kind: 'topup',
     status: 'reserved',
     rail: 'bank',

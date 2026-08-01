@@ -29,6 +29,12 @@ import {
   registerPostingFinalizer,
   startHotSnapshotRefresh,
 } from '@app/hot-accounts';
+import {
+  observabilityPlugin,
+  readinessRoutes,
+  startSloFlusher,
+  startSpanFlusher,
+} from '@app/observability';
 import { finalizeQueuedCapture } from '@app/merchant-payments';
 import { redis } from '@app/config';
 
@@ -50,8 +56,14 @@ const kycDeps: KycDeps = {
 const ruleConfig = createRuleConfigCache();
 await ruleConfig.start();
 const riskGate = createRiskGate({ redis: redis(), config: ruleConfig, clock: systemClock });
+// Split 13: the edge enforcement + root span + api SLI, at the composition root — the
+// documented extension point (01 §2), no signature and no per-route change.
+const stopSpanFlusher = startSpanFlusher();
+const stopSloFlusher = startSloFlusher(getConfig().ops.sloFlushMs);
 const app = buildServer({
   routes: async (fastify) => {
+    await fastify.register(observabilityPlugin);
+    await fastify.register(readinessRoutes({ service: 'api', checks: ['postgres', 'dynamodb'] }));
     await fastify.register(kycRoutes(kycDeps));
     await fastify.register(moneyMovementRoutes({ riskGate }));
     // Split 07: merchant payments ride the same edge; same gate, same KYB pipeline.
@@ -109,6 +121,8 @@ async function shutdown(signal: string): Promise<void> {
   clearInterval(kycSweeper);
   clearInterval(payoutBatch);
   stopHotSnapshot();
+  stopSpanFlusher();
+  stopSloFlusher();
   ruleConfig.stop();
   try {
     await app.close();

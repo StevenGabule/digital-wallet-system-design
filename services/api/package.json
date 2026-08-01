@@ -12,6 +12,7 @@
     "@app/kyc": "*",
     "@app/merchant-payments": "*",
     "@app/money-movement": "*",
+    "@app/observability": "*",
     "@app/requests": "*",
     "@app/risk": "*"
   }

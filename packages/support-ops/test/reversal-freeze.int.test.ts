@@ -307,10 +307,17 @@ describe('§9.7 the audit store, core properties', () => {
     expect(broken.ok).toBe(false);
     expect(broken.brokenAtSeq).toBe(1n);
 
-    // No foreign keys out of the audit schema — the record outlives what it describes.
+    // No foreign keys OUT of the audit schema — the record outlives what it describes.
+    // (13 §3.3's coverage tables carry spec'd audit→audit FKs; those stay inside the
+    // schema and do not tie an audit record's lifetime to the data it audits.)
     const { rows: fks } = await db.pool.query(
-      `SELECT 1 FROM information_schema.table_constraints
-        WHERE constraint_type = 'FOREIGN KEY' AND table_schema = 'audit'`,
+      `SELECT 1
+         FROM pg_constraint c
+         JOIN pg_class rel ON rel.oid = c.conrelid
+         JOIN pg_namespace n ON n.oid = rel.relnamespace
+         JOIN pg_class fref ON fref.oid = c.confrelid
+         JOIN pg_namespace fn ON fn.oid = fref.relnamespace
+        WHERE c.contype = 'f' AND n.nspname = 'audit' AND fn.nspname <> 'audit'`,
     );
     expect(fks).toHaveLength(0);
   });

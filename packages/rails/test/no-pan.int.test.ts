@@ -10,7 +10,9 @@ import { PAN_ALLOWLIST } from './pan-allowlist.ts';
 
 const db = useTestSchema();
 
-const NAME_DENYLIST = /pan|card_?num|cc_?num|cvv|cvc|track[12]|account_?number|acct_?num/i;
+// `pan` is token-bound: 'span_id' is a Fastify-era false positive; 'pan', 'card_pan' and
+// 'pan_last4' still match. The negative control below keeps this regex honest.
+const NAME_DENYLIST = /(^|_)pan(_|$)|card_?num|cc_?num|cvv|cvc|track[12]|account_?number|acct_?num/i;
 
 interface ColumnRow {
   table_name: string;
@@ -114,6 +116,15 @@ function cannotHoldPan(col: ColumnRow): boolean {
 }
 
 describe('the no-PAN schema walk (M6)', () => {
+  it('the name denylist catches real PAN names and not span ids (regex control)', () => {
+    for (const bad of ['pan', 'card_pan', 'pan_last4', 'cardnum', 'cvv2']) {
+      expect(NAME_DENYLIST.test(bad), bad).toBe(true);
+    }
+    for (const fine of ['span_id', 'parent_span_id', 'expander', 'panel_id']) {
+      expect(NAME_DENYLIST.test(fine), fine).toBe(false);
+    }
+  });
+
   it('no column in the live schema can hold a PAN', async () => {
     const inventory = await columnInventory();
     expect(inventory.length).toBeGreaterThan(100); // vacuity guard: the walk saw the schema
@@ -215,8 +226,13 @@ describe('the no-PAN schema walk (M6)', () => {
     const inventory = (await columnInventory()).filter((c) =>
       ['text', 'character varying', 'jsonb'].includes(c.data_type),
     );
+    // Machine-written hash hex is the one legitimate source of long digit runs: a sha256
+    // can embed a Luhn-valid 13–19 digit substring by chance (first observed on a
+    // migration checksum). Never client-supplied, never a PAN.
+    const HASH_HEX_COLUMNS = new Set(['schema_migrations.checksum']);
     const hits: string[] = [];
     for (const col of inventory) {
+      if (HASH_HEX_COLUMNS.has(`${col.table_name}.${col.column_name}`)) continue;
       const { rows } = await db.pool.query<{ v: string | null }>(
         `SELECT "${col.column_name}"::text AS v FROM "${col.table_name}"
           WHERE "${col.column_name}" IS NOT NULL LIMIT 500`,

@@ -29,6 +29,7 @@ export interface SagaRow {
   deadline_at: Date | null;
   created_at: Date;
   terminal_at: Date | null;
+  correlation_id: string | null;
 }
 
 export function mapSaga(row: SagaRow): MoneySaga {
@@ -57,6 +58,7 @@ export function mapSaga(row: SagaRow): MoneySaga {
     deadlineAt: row.deadline_at,
     createdAt: row.created_at,
     terminalAt: row.terminal_at,
+    correlationId: row.correlation_id,
   };
 }
 

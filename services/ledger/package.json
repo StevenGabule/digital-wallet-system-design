@@ -11,6 +11,7 @@
     "@app/http": "*",
     "@app/kyc": "*",
     "@app/ledger": "*",
+    "@app/observability": "*",
     "@app/risk": "*"
   }
 }

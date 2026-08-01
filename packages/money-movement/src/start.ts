@@ -93,8 +93,9 @@ async function start(
       const { rows } = await tx.query<SagaRow>(
         `INSERT INTO money_sagas
            (id, kind, status, rail, initiator_id, source_account_id, destination_account_id,
-            funding_source_id, amount_cents, ref_id, txn_id, rail_idempotency_key, next_attempt_at)
-         VALUES ($1, $2, 'reserved', $3, $4, $5, $6, $7, $8, $9, $10, $11, now())
+            funding_source_id, amount_cents, ref_id, txn_id, rail_idempotency_key, next_attempt_at,
+            correlation_id)
+         VALUES ($1, $2, 'reserved', $3, $4, $5, $6, $7, $8, $9, $10, $11, now(), $12)
          RETURNING *`,
         [
           sagaId,
@@ -108,6 +109,7 @@ async function start(
           refId,
           txnId,
           `${sagaId}:submit_rail`,
+          correlationId(),
         ],
       );
       const hold = await placeHold(tx, {
