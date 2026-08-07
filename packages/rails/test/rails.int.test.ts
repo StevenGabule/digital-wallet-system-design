@@ -432,7 +432,18 @@ describe('the clock and the files', () => {
     await expect(sim.clock.setTo(new Date(now.getTime() - 1000))).rejects.toThrow(/past/);
 
     // Pin to a Friday noon ET, then +1 business day must be Monday.
-    const friday = new Date('2026-08-07T16:00:00Z'); // 12:00 ET, a Friday
+    //
+    // COMPUTED, never hard-coded. The original literal ('2026-08-07T16:00:00Z') was in the
+    // future when this test was written and became THE PAST on 2026-08-07 — from that
+    // afternoon on, setTo correctly rejected it and the test was deterministically red. A
+    // pinned future date is a bomb with a fuse exactly as long as the calendar; derive the
+    // next Friday 16:00Z (noon ET) strictly after the simulated clock instead.
+    const base = await sim.clock.now();
+    const friday = new Date(base);
+    friday.setUTCHours(16, 0, 0, 0);
+    while (friday.getUTCDay() !== 5 || friday.getTime() <= base.getTime()) {
+      friday.setUTCDate(friday.getUTCDate() + 1);
+    }
     await sim.clock.setTo(friday);
     await sim.clock.advance({ businessDays: 1 });
     const date = await sim.clock.businessDate();
