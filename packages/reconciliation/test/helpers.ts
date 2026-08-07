@@ -2,7 +2,7 @@
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { getConfig, s3 } from '@app/config';
 import { newId, runWithContext, type Money } from '@app/core';
-import { withTransaction, type Tx } from '@app/db';
+import { SerializationFailure, withTransaction, type Tx } from '@app/db';
 import { postEntries } from '@app/ledger';
 import type { TestDb } from '@app/test-support';
 import { recordExpectation } from '../src/expectations.ts';
@@ -10,8 +10,22 @@ import { recordExpectation } from '../src/expectations.ts';
 export const run = <T>(fn: () => Promise<T>): Promise<T> =>
   runWithContext({ correlationId: newId('req'), requestId: newId('req') }, fn);
 
-export const inTx = <T>(fn: (tx: Tx) => Promise<T>): Promise<T> =>
-  run(() => withTransaction(fn, { isolation: 'serializable' }));
+/**
+ * One bounded re-attempt on exhaustion — SOUND HERE and only here, because `inTx` is by
+ * construction exactly one `withTransaction`: exhaustion means nothing committed. `run()`
+ * must never retry — it wraps multi-transaction pipelines (ingestSettlementFile commits a
+ * run row in its first transaction), and a blanket re-run collides with the survivor
+ * (observed as RunInProgress before this was scoped down).
+ */
+export const inTx = async <T>(fn: (tx: Tx) => Promise<T>): Promise<T> => {
+  const attempt = (): Promise<T> => run(() => withTransaction(fn, { isolation: 'serializable' }));
+  try {
+    return await attempt();
+  } catch (e) {
+    if (!(e instanceof SerializationFailure)) throw e;
+    return attempt();
+  }
+};
 
 let traceSeq = 100;
 export const nextTrace = (): string => `09100001000${String((traceSeq += 1)).padStart(4, '0')}`;

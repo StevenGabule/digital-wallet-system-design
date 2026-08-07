@@ -5,7 +5,11 @@ import { initConfig } from '@app/config';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closePool, getPool, migrate } from '../src/index.ts';
 
-const schemas = Array.from({ length: 3 }, () => `migc_${randomBytes(4).toString('hex')}`);
+// Eight, not three: GRANT-class DDL in the migration files updates SHARED catalog tuples,
+// and the cross-schema race surfaces as "tuple concurrently updated" — the runner now
+// retries exactly that (bounded, jittered). Higher fan-out is the provocation pressure;
+// at three schemas the collision was rare enough to hide for eleven splits.
+const schemas = Array.from({ length: 8 }, () => `migc_${randomBytes(4).toString('hex')}`);
 const sameSchema = `migs_${randomBytes(4).toString('hex')}`;
 
 /** Derived, not hard-coded — see the note in migrate.int.test.ts. */

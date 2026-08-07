@@ -4,7 +4,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 vi.setConfig({ testTimeout: 90_000 });
 import { resetConfigWith } from '@app/config';
 import { newId, runWithContext, type Money } from '@app/core';
-import { withTransaction } from '@app/db';
+import { SerializationFailure, withTransaction } from '@app/db';
 import { useTestSchema } from '@app/test-support';
 import { drainOutbox } from '@app/test-support';
 import { ensureChartOfAccounts, executeP2PTransferInTx, postEntries } from '@app/ledger';
@@ -23,6 +23,16 @@ const db = useTestSchema();
 
 const run = <T>(fn: () => Promise<T>): Promise<T> =>
   runWithContext({ correlationId: newId('req'), requestId: newId('req') }, fn);
+
+/** Sound for single-transaction ops only — see the reconciliation helpers' inTx note. */
+const onceMore = async <T>(fn: () => Promise<T>): Promise<T> => {
+  try {
+    return await fn();
+  } catch (e) {
+    if (!(e instanceof SerializationFailure)) throw e;
+    return fn();
+  }
+};
 
 async function party(funded = 0): Promise<{ userId: string; walletId: string }> {
   const userId = newId('usr');

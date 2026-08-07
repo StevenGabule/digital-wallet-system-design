@@ -1,5 +1,5 @@
 import { Money, newId, runWithContext } from '@app/core';
-import { query, withTransaction } from '@app/db';
+import { query, SerializationFailure, withTransaction } from '@app/db';
 import { ensureChartOfAccounts } from '@app/ledger';
 import type { Pool } from 'pg';
 import { postEntries } from '../src/post-entries.ts';
@@ -21,6 +21,24 @@ export async function withCtx<T>(fn: () => Promise<T>): Promise<T> {
 export const cents = (n: number): Money => Money.fromCents(n);
 
 /**
+ * One bounded re-attempt on retry-budget exhaustion, for SINGLE-TRANSACTION operations
+ * ONLY. Exhaustion from one `withTransaction` call means nothing committed, which is what
+ * makes a second attempt honest. Wrapping a MULTI-transaction pipeline here is unsound —
+ * its earlier transactions survive the later failure, and the re-run collides with its own
+ * half-done work (this exact bug shipped briefly: a blanket retry on 11's `run()` re-ran
+ * `ingestSettlementFile`, whose committed run-row then raised RunInProgress).
+ */
+export async function onceMoreOnExhaustion<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    if (!(e instanceof SerializationFailure)) throw e;
+    return fn();
+  }
+}
+
+
+/**
  * A wallet funded THROUGH THE LEDGER, not by writing a balance directly.
  *
  * The obvious shortcut — `INSERT INTO accounts (..., balance_cents) VALUES (..., 50000)` —
@@ -40,8 +58,9 @@ export async function fundedWallet(pool: Pool, balance: number): Promise<string>
   );
 
   if (balance > 0) {
-    await withCtx(() =>
-      withTransaction(
+    await onceMoreOnExhaustion(() =>
+      withCtx(() =>
+        withTransaction(
         (tx) =>
           postEntries(tx, {
             refId: newId('ref'),
@@ -50,7 +69,8 @@ export async function fundedWallet(pool: Pool, balance: number): Promise<string>
               { accountId: id, direction: 'credit', amountCents: cents(balance) },
             ],
           }),
-        { isolation: 'serializable' },
+          { isolation: 'serializable' },
+        ),
       ),
     );
   }

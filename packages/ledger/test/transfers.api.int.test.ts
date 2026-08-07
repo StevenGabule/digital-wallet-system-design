@@ -12,7 +12,7 @@ import {
 } from '../src/index.ts';
 import { ensureChartOfAccounts } from '../src/chart-of-accounts.ts';
 import { postEntries } from '../src/post-entries.ts';
-import { cents, FUNDING_CLEARING, withCtx } from './helpers.ts';
+import { cents, FUNDING_CLEARING, onceMoreOnExhaustion, withCtx } from './helpers.ts';
 
 /**
  * §9.5. The §5.1 status table is the specification — each row is a case here. The edge is
@@ -59,17 +59,20 @@ async function makeParty(funded = 0): Promise<Party> {
     // advanced concurrently") could kill a beforeEach outright under full-suite load. It
     // did, once in four gate runs. Funding as a real posting gets the retry budget, the
     // lock order, and balances that match entries by construction.
-    await withCtx(() =>
-      withTransaction(
-        (tx) =>
-          postEntries(tx, {
-            refId: newId('ref'),
-            legs: [
-              { accountId: FUNDING_CLEARING, direction: 'debit', amountCents: cents(funded) },
-              { accountId, direction: 'credit', amountCents: cents(funded) },
-            ],
-          }),
-        { isolation: 'serializable' },
+    // Single transaction, so the bounded re-attempt is sound (see onceMoreOnExhaustion).
+    await onceMoreOnExhaustion(() =>
+      withCtx(() =>
+        withTransaction(
+          (tx) =>
+            postEntries(tx, {
+              refId: newId('ref'),
+              legs: [
+                { accountId: FUNDING_CLEARING, direction: 'debit', amountCents: cents(funded) },
+                { accountId, direction: 'credit', amountCents: cents(funded) },
+              ],
+            }),
+          { isolation: 'serializable' },
+        ),
       ),
     );
   }

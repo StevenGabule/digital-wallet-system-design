@@ -151,19 +151,35 @@ export async function migrate(
       }
 
       // One transaction per file: Postgres DDL is transactional, so a failing migration
-      // leaves no half-applied schema and no schema_migrations row.
-      const startedAt = Date.now();
-      await client.query('BEGIN');
-      try {
-        await client.query(sql);
-        await client.query(
-          'INSERT INTO schema_migrations (version, checksum, duration_ms) VALUES ($1, $2, $3)',
-          [version, checksum, Date.now() - startedAt],
-        );
-        await client.query('COMMIT');
-      } catch (e) {
-        await client.query('ROLLBACK').catch(() => undefined);
-        throw e;
+      // leaves no half-applied schema and no schema_migrations row — which is also what
+      // makes the retry below safe: a failed attempt left nothing.
+      //
+      // The retry exists for ONE error: "tuple concurrently updated". Each worker migrates
+      // its own schema, but GRANT-class DDL updates SHARED catalog tuples (role ACLs), and
+      // the per-schema advisory lock deliberately does not serialize cross-schema runs — so
+      // two workers' GRANTs can collide and Postgres surfaces it as this internal error
+      // rather than a serialization failure. 0003 hardened CREATE ROLE for the same family;
+      // this closes the GRANT arm. Bounded and jittered; anything else still throws on the
+      // first attempt.
+      const CATALOG_RACE_ATTEMPTS = 3;
+      for (let attempt = 1; ; attempt += 1) {
+        const startedAt = Date.now();
+        await client.query('BEGIN');
+        try {
+          await client.query(sql);
+          await client.query(
+            'INSERT INTO schema_migrations (version, checksum, duration_ms) VALUES ($1, $2, $3)',
+            [version, checksum, Date.now() - startedAt],
+          );
+          await client.query('COMMIT');
+          break;
+        } catch (e) {
+          await client.query('ROLLBACK').catch(() => undefined);
+          const isCatalogRace =
+            e instanceof Error && e.message.includes('tuple concurrently updated');
+          if (!isCatalogRace || attempt >= CATALOG_RACE_ATTEMPTS) throw e;
+          await new Promise((r) => setTimeout(r, Math.random() * 50 * attempt));
+        }
       }
       applied.push(version);
     }

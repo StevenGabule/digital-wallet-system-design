@@ -434,12 +434,23 @@ async function routeTransferHot(
   // 02 receipt from the returned balances; createdAt differs from the row's clock by the
   // width of this function, which a receipt tolerates.
   const senderBalance = routed.balances[senderAccountId];
+  if (senderBalance === undefined) {
+    // The router just POSTED legs against this account, so its post-state balance is part of
+    // the postRouted contract; absence is a router bug, never a client condition. The old
+    // `?? 0` here was a receipt asserting the user has $0.00 available — a wrong-by-
+    // construction number that idempotent() would then replay forever. Same class as the
+    // epoch-0 occurredAt fixed in Stage C: the crash is one bad request, the default is a
+    // permanently wrong stored fact.
+    throw new Error(
+      `postRouted returned no balance for sender ${senderAccountId} after a direct posting`,
+    );
+  }
   return {
     transferId,
     status: 'completed',
     amountCents: body.amountCents,
     currency: body.currency,
-    newAvailableBalanceCents: senderBalance === undefined ? 0 : Number(senderBalance.availableCents),
+    newAvailableBalanceCents: Number(senderBalance.availableCents),
     createdAt: acceptedAt,
   };
 }

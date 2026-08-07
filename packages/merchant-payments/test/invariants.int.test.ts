@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.setConfig({ testTimeout: 120_000 });
+import { SerializationFailure } from '@app/db';
 import { useTestSchema } from '@app/test-support';
 import { allowAllRiskGate, ensureChartOfAccounts, wholeLedgerSum } from '@app/ledger';
 import {
@@ -46,6 +47,8 @@ describe('cross-cutting invariants', () => {
     const payers: Payer[] = [];
     for (let i = 0; i < 5; i += 1) payers.push(await payer(db, { funded: 200_000 }));
     const captured: { id: string; merchant: Merchant; owner: string }[] = [];
+    // Vacuity guard input: a storm where nothing applied satisfies every invariant below.
+    let applied = 0;
 
     for (let op = 0; op < 500; op += 1) {
       const m = merchants[Math.floor(rand() * merchants.length)] as Merchant;
@@ -58,6 +61,7 @@ describe('cross-cutting invariants', () => {
             oneShotCharge({ merchant: m, payerUserId: p.userId, amountCents: amount, channel: 'online' }, deps),
           )) as IntentRow;
           captured.push({ id: intent.id, merchant: m, owner: m.ownerUserId });
+          applied += 1;
         } else if (kind < 0.7) {
           const intent = await run(() => createIntent(m, { amountCents: amount, captureMethod: 'manual' }));
           await run(() => confirmIntent(intent.id, { payerUserId: p.userId }, deps));
@@ -72,6 +76,7 @@ describe('cross-cutting invariants', () => {
             );
             await run(() => expireStale());
           }
+          applied += 1;
         } else if (captured.length > 0) {
           const target = captured[Math.floor(rand() * captured.length)] as (typeof captured)[number];
           await run(() =>
@@ -84,15 +89,25 @@ describe('cross-cutting invariants', () => {
               actorId: target.owner,
             }),
           );
+          applied += 1;
         }
       } catch (e) {
-        // Domain refusals are legal moves in the storm; broken invariants are not.
+        // Domain refusals are legal moves in the storm; broken invariants are not. So is
+        // DOCUMENTED retry exhaustion: under full-suite load, 13's audit-chain trigger
+        // turns every accounts UPDATE into a 40001 candidate, and a five-retry budget can
+        // genuinely run dry — the safe, spec'd outcome (503, nothing committed). The ledger
+        // concurrency suite set this pattern; asserting "no operation ever exhausts" is a
+        // claim about the host machine's scheduler, not about the ledger.
+        if (e instanceof SerializationFailure) continue;
         const code = (e as { code?: string }).code ?? '';
         if (!['insufficient_funds', 'refund_exceeds_remaining', 'amount_below_minimum', 'refund_amount_invalid'].includes(code)) {
           throw e;
         }
       }
     }
+
+    // Without this, every invariant below is satisfied by a storm in which nothing ran.
+    expect(applied, 'storm applied too few operations to prove anything').toBeGreaterThan(300);
 
     expect(await wholeLedgerSum()).toBe(0n); // 60
 

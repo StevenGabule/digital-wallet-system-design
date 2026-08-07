@@ -8,7 +8,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.setConfig({ testTimeout: 90_000 });
 import { redis, resetConfigWith } from '@app/config';
 import { newId, runWithContext, type Money } from '@app/core';
-import { withTransaction } from '@app/db';
+import { SerializationFailure, withTransaction } from '@app/db';
 import { useTestSchema } from '@app/test-support';
 import { drainOutbox } from '@app/test-support';
 import { ensureChartOfAccounts, executeP2PTransferInTx } from '@app/ledger';
@@ -27,6 +27,16 @@ const db = useTestSchema();
 
 const run = <T>(fn: () => Promise<T>): Promise<T> =>
   runWithContext({ correlationId: newId('req'), requestId: newId('req') }, fn);
+
+/** Sound for single-transaction ops only — see the reconciliation helpers' inTx note. */
+const onceMore = async <T>(fn: () => Promise<T>): Promise<T> => {
+  try {
+    return await fn();
+  } catch (e) {
+    if (!(e instanceof SerializationFailure)) throw e;
+    return fn();
+  }
+};
 
 interface Party {
   userId: string;
@@ -65,7 +75,7 @@ async function party(funded = 0): Promise<Party> {
 }
 
 async function transfer(from: Party, to: Party, cents: number, note?: string): Promise<string> {
-  const result = await run(() =>
+  const result = await onceMore(() => run(() =>
     withTransaction(
       (tx) =>
         executeP2PTransferInTx(tx, {
@@ -78,7 +88,7 @@ async function transfer(from: Party, to: Party, cents: number, note?: string): P
         }),
       { isolation: 'serializable' },
     ),
-  );
+  ));
   return result.transferId;
 }
 
