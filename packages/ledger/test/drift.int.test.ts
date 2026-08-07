@@ -45,20 +45,35 @@ describe('§6.10 drift detection', () => {
   });
 
   it('the whole-table sum catches a one-sided entry', async () => {
-    // Bypasses postEntries entirely — this is what the global invariant exists to catch when
-    // something writes legs directly.
+    // An unbalanced leg cannot get PAST trg_balanced honestly — that veto is proven in
+    // ledger.schema.int.test.ts. The scenario THIS invariant exists for is the trigger being
+    // ABSENT (a partition created outside create_ledger_partition), so the injection
+    // disables it for one insert, exactly as that misconfiguration would. The previous form
+    // of this test inserted with the trigger live, swallowed the veto, and asserted inside
+    // an `if` — it could not fail, which is to say it was not a test.
     const wallet = await fundedWallet(db.pool, 1_000);
-    await db.pool.query(
-      `INSERT INTO ledger_entries (id, account_id, ref_id, direction, amount_cents, currency,
-                                   state, account_shard)
-       VALUES ($1, $2, $3, 'credit', 500, 'USD', 'settled', shard_of($2))`,
-      [newId('led'), wallet, newId('ref')],
-    ).catch(() => undefined); // the deferred balanced trigger may veto at commit
+    const { rows } = await db.pool.query<{ part: string }>(
+      `SELECT format('ledger_entries_%s', to_char(now(), 'YYYYMM')) AS part`,
+    );
+    const part = rows[0]?.part ?? '';
+    expect(part).toMatch(/^ledger_entries_\d{6}$/);
 
-    // Either the trigger rejected it (sum stays 0) or it landed (sum is non-zero). Both are
-    // acceptable outcomes of THIS test; what matters is the two agree.
-    const sum = await wholeLedgerSum();
-    if (sum !== 0n) expect((await findDrift()).length).toBeGreaterThan(0);
+    await db.pool.query(`ALTER TABLE "${part}" DISABLE TRIGGER trg_balanced`);
+    try {
+      await db.pool.query(
+        `INSERT INTO ledger_entries (id, account_id, ref_id, direction, amount_cents,
+                                     currency, state, account_shard)
+         VALUES ($1, $2, $3, 'credit', 500, 'USD', 'settled', shard_of($2))`,
+        [newId('led'), wallet, newId('ref')],
+      );
+    } finally {
+      await db.pool.query(`ALTER TABLE "${part}" ENABLE TRIGGER trg_balanced`);
+    }
+
+    // BOTH detectors must name the corruption: the global sum moves off zero by exactly the
+    // injected leg, and the per-account drift flags the wallet whose cache no longer matches.
+    expect(await wholeLedgerSum()).toBe(500n);
+    expect((await findDrift()).map((d) => d.accountId)).toContain(wallet);
   });
 });
 

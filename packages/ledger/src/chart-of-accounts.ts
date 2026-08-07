@@ -29,7 +29,16 @@ export interface Queryable {
 }
 
 /**
- * Idempotent: safe to call on a fresh schema, after a truncate, or twice in a row.
+ * Idempotent AND concurrency-safe: safe on a fresh schema, after a truncate, twice in a
+ * row, or from N callers at once — fixtures routinely reach it through `Promise.all`.
+ *
+ * `ON CONFLICT DO NOTHING` deliberately names NO arbiter. With `(id)` as the arbiter, only
+ * primary-key conflicts were absorbed; two CONCURRENT callers could instead surface the
+ * OTHER unique index — `uq_accounts_singleton (kind, currency) WHERE owner_id IS NULL` — as
+ * a raw 23505, because a non-arbiter unique index still raises. That is not theoretical: it
+ * failed a hot-accounts suite under full-suite load (D–G review, finding 16). The bare form
+ * absorbs a conflict on ANY unique index, which for these four fixed rows is exactly the
+ * "someone else already seeded it" case in every arm.
  *
  * Deliberately NOT called from library code on a hot path — the migration seeds production.
  * This is for test fixtures and for a bootstrap that has just truncated.
@@ -39,7 +48,7 @@ export async function ensureChartOfAccounts(q: Queryable): Promise<void> {
     await q.query(
       `INSERT INTO accounts (id, kind, owner_id, currency)
        VALUES ($1, $2::account_kind, NULL, 'USD')
-       ON CONFLICT (id) DO NOTHING`,
+       ON CONFLICT DO NOTHING`,
       [id, kind],
     );
   }

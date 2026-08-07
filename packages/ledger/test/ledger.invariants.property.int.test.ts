@@ -49,10 +49,13 @@ describe('§9.8 ledger invariants under a random operation sequence', () => {
 
     const openHolds: string[] = [];
     let applied = 0;
+    // Exact leg accounting per applied op, so invariant 5 below can assert EQUALITY.
+    let expectedLegs = 0;
 
     for (let step = 0; step < 500; step += 1) {
       const amount = Math.floor(rng() * 200) + 1;
       const roll = rng();
+      let legsThisOp = 0;
 
       try {
         if (roll < 0.45) {
@@ -69,6 +72,7 @@ describe('§9.8 ledger invariants under a random operation sequence', () => {
               ],
             }),
           );
+          legsThisOp = 2;
         } else if (roll < 0.6) {
           // three-leg fee posting — 07's shape
           const from = pick(wallets);
@@ -84,6 +88,7 @@ describe('§9.8 ledger invariants under a random operation sequence', () => {
               ],
             }),
           );
+          legsThisOp = 3;
         } else if (roll < 0.8) {
           const hold = await tx((t) =>
             placeHold(t, {
@@ -94,16 +99,20 @@ describe('§9.8 ledger invariants under a random operation sequence', () => {
             }),
           );
           openHolds.push(hold.id);
+          legsThisOp = 2;
         } else if (openHolds.length > 0 && roll < 0.9) {
           const id = openHolds.splice(Math.floor(rng() * openHolds.length), 1)[0] ?? '';
           await tx((t) => settleHold(t, id, { counterpartyAccountId: pick(merchants) }));
+          legsThisOp = 4;
         } else if (openHolds.length > 0) {
           const id = openHolds.splice(Math.floor(rng() * openHolds.length), 1)[0] ?? '';
           await tx((t) => releaseHold(t, id, 'property-test'));
+          legsThisOp = 2;
         } else {
           continue;
         }
         applied += 1;
+        expectedLegs += legsThisOp;
       } catch (e) {
         // Insufficient funds is a legal outcome of a random sequence; anything else is not.
         const code = (e as { code?: string }).code;
@@ -177,13 +186,15 @@ describe('§9.8 ledger invariants under a random operation sequence', () => {
     );
     expect(unbalanced, `seed ${SEED}`).toEqual([]);
 
-    // 5. Entry count only ever increased — nothing was mutated or removed. The immutability
-    //    trigger enforces this, so a non-zero count here means the trigger is missing from a
-    //    partition.
+    // 5. Entry count is EXACTLY the funding legs plus every applied operation's legs —
+    //    nothing mutated, removed, or half-written. The previous form (`count > applied`)
+    //    was so slack it survived deletions, which is precisely what its comment claimed it
+    //    caught; exact accounting is the assertion the comment promised.
+    const FUNDING_LEGS = 12; // 6 wallets × one 2-leg funding posting; merchants get none
     const { rows: counts } = await query<{ n: string }>(
       'SELECT count(*)::text AS n FROM ledger_entries',
     );
-    expect(Number(counts[0]?.n ?? 0)).toBeGreaterThan(applied);
+    expect(Number(counts[0]?.n ?? 0), `seed ${SEED}`).toBe(FUNDING_LEGS + expectedLegs);
 
     // Every pending leg that was resolved has its mirror, so open holds are the only
     // remaining negative pending.

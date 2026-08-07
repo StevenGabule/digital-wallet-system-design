@@ -195,9 +195,15 @@ describe('§9.3 concurrency', () => {
   }, 120_000);
 
   it('materialized balances never drift from the entry sum under mixed load', async () => {
-    const accounts = await Promise.all(
-      Array.from({ length: 8 }, () => fundedWallet(db.pool, 50_000)),
-    );
+    // SEQUENTIAL on purpose. Funding is fixture, not the claim under test — the claim is the
+    // 200 mixed ops below. Promise.all here made eight concurrent postings contend on the
+    // one funding_clearing row (each UPDATE also advances 13's audit chain head), and under
+    // full-suite load that exhausted the 40001 retry budget INSIDE THE FIXTURE, failing the
+    // test before it tested anything. A fixture that spends the retry budget manufacturing
+    // contention the test is not about is a flake generator, not a harder test. (It is also
+    // the test-scale echo of the real hot-row problem split 12 exists for.)
+    const accounts: string[] = [];
+    for (let i = 0; i < 8; i += 1) accounts.push(await fundedWallet(db.pool, 50_000));
 
     const work: Promise<unknown>[] = [];
     for (let i = 0; i < 200; i += 1) {

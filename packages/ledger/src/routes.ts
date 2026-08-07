@@ -76,10 +76,17 @@ export function ledgerRoutes(deps: {
         created_at: Date;
         updated_at: Date;
       }>(
+        // `counterparty` is PERSPECTIVE-DEPENDENT: it is the OTHER party, whoever is asking.
+        // Joining on t.counterparty_id alone showed the recipient their own handle as the
+        // counterparty — @bob paying attention to who paid him saw "@bob". The CASE picks
+        // the far side of the row from the viewer; for rows with no counterparty (05's
+        // top-ups viewed by their initiator) it yields NULL and the field stays null.
         `SELECT t.id, t.type::text, t.status::text, t.amount_cents::text, t.currency, t.note,
                 u.handle AS counterparty_handle, t.failure_code, t.created_at, t.updated_at
            FROM transactions t
-           LEFT JOIN users u ON u.id = t.counterparty_id
+           LEFT JOIN users u
+             ON u.id = CASE WHEN t.initiator_id = $2 THEN t.counterparty_id
+                            ELSE t.initiator_id END
           WHERE t.id = $1 AND (t.initiator_id = $2 OR t.counterparty_id = $2)`,
         [id, principal.userId],
       );

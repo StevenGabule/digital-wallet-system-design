@@ -35,6 +35,22 @@ describe('chart of accounts', () => {
     expect(rows[0]?.n).toBe(String(CHART_OF_ACCOUNTS.length));
   });
 
+  it('is safe under CONCURRENT callers — the arbiter-less ON CONFLICT is load-bearing', async () => {
+    // Fixtures reach this through Promise.all (fundedWallet in several splits). With an
+    // `(id)` arbiter, one of these racers could crash on uq_accounts_singleton instead of
+    // no-oping — a raw 23505 out of a helper whose whole job is "make sure it exists".
+    await db.truncateAll();
+    const results = await Promise.allSettled(
+      Array.from({ length: 8 }, () => ensureChartOfAccounts(db.pool)),
+    );
+    expect(results.filter((r) => r.status === 'rejected').map((r) => String((r as PromiseRejectedResult).reason))).toEqual([]);
+
+    const { rows } = await db.pool.query<{ n: string }>(
+      `SELECT count(*)::text AS n FROM accounts WHERE owner_id IS NULL`,
+    );
+    expect(rows[0]?.n).toBe(String(CHART_OF_ACCOUNTS.length));
+  });
+
   it('restores accounts that a truncate removed', async () => {
     await db.truncateAll();
     const before = await db.pool.query('SELECT 1 FROM accounts WHERE owner_id IS NULL');

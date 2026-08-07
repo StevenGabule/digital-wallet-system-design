@@ -10,6 +10,27 @@ const PAYOUT_CLEARING_BY_CURRENCY: Readonly<Record<string, string>> = {
   USD: 'acc_payout_clearing_usd',
 };
 
+/**
+ * Reaching the `throw` means an `accounts` row carries a currency the chart of accounts has
+ * no `payout_clearing` singleton for — an INVARIANT BREAK in migrations/seeding, never
+ * client input. A plain Error is correct: it surfaces as a 500, and no 4xx would be honest.
+ *
+ * This replaces two review findings from Stage D: `placeHold` threw `HoldExpiredError`
+ * (client-visible code `hold_expired`, a lie about what went wrong) for this case, and
+ * `settleHold`/`releaseHold` fell back to `?? ''` — an empty counterparty id that would
+ * travel into `postEntries` and surface as `AccountNotFoundError({ accountIds: [''] })`,
+ * three frames from the actual cause.
+ */
+function payoutClearingFor(currency: string): string {
+  const account = PAYOUT_CLEARING_BY_CURRENCY[currency.trim()];
+  if (account === undefined) {
+    throw new Error(
+      `no payout_clearing singleton for currency "${currency.trim()}" — the chart of accounts is incomplete`,
+    );
+  }
+  return account;
+}
+
 /** So a caller's arithmetic bug cannot park a user's money indefinitely. */
 const MAX_HOLD_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -95,10 +116,7 @@ export async function placeHold(
     [args.accountId],
   );
   const currency = account[0]?.currency.trim() ?? 'USD';
-  const counterparty = PAYOUT_CLEARING_BY_CURRENCY[currency];
-  if (counterparty === undefined) {
-    throw new HoldExpiredError(`no payout_clearing account for currency ${currency}`);
-  }
+  const counterparty = payoutClearingFor(currency);
 
   const holdId = newId('hld');
   const placeRefId = newId('ref');
@@ -167,7 +185,7 @@ export async function settleHold(
   if (hold.state === 'settled') return; // idempotent: 05 retried a call that already landed
   if (hold.state === 'released') throw new HoldNotPendingError(holdId, 'released');
 
-  const counterparty = PAYOUT_CLEARING_BY_CURRENCY[hold.currency.trim()] ?? '';
+  const counterparty = payoutClearingFor(hold.currency);
   const amountCents = Number(hold.amount_cents) as Money;
   const refId = settleRef(holdId);
 
@@ -223,7 +241,7 @@ export async function releaseHold(tx: Tx, holdId: string, reason: string): Promi
   if (hold.state === 'released') return; // idempotent
   if (hold.state === 'settled') throw new HoldNotPendingError(holdId, 'settled');
 
-  const counterparty = PAYOUT_CLEARING_BY_CURRENCY[hold.currency.trim()] ?? '';
+  const counterparty = payoutClearingFor(hold.currency);
   const amountCents = Number(hold.amount_cents) as Money;
   const refId = releaseRef(holdId);
 

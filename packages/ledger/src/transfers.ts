@@ -1,9 +1,10 @@
-import { correlationId, type Money, newId, ValidationError } from '@app/core';
+import { correlationId, type Money, newId, NotFoundError, ValidationError } from '@app/core';
 import { query, SerializationFailure, type Tx, withTransaction } from '@app/db';
 import { enqueueEvent } from '@app/outbox';
 import type { Principal } from '@app/auth';
 import {
   AmountOutOfRangeError,
+  CurrencyMismatchError,
   ForbiddenWalletError,
   QrAmountMismatchError,
   RecipientNotFoundError,
@@ -128,7 +129,11 @@ export async function executeP2PTransferInTx(
   );
   const from = wallets.find((w) => w.owner_id === input.fromUserId);
   const to = wallets.find((w) => w.owner_id === input.toUserId);
-  if (from === undefined || to === undefined) throw new RecipientNotFoundError();
+  // Two different failures, two different errors. Collapsing both into
+  // RecipientNotFoundError blamed the recipient for the PAYER's missing wallet — and 08's
+  // request-settlement path reaches this with a payer who may genuinely be unapproved.
+  if (from === undefined) throw new NotFoundError('wallet not found');
+  if (to === undefined) throw new RecipientNotFoundError();
 
   const transferId = input.transferId ?? newId('txn');
   const refId = input.refId ?? newId('ref');
@@ -211,6 +216,13 @@ export async function executeTransfer(
   if (body.note !== undefined && body.note.length > 280) {
     throw new ValidationError('note must be 280 characters or fewer');
   }
+  // §5.1's own row: body currency ≠ account currency → 422 currency_mismatch. Every v1
+  // account is USD, so the explicit check IS the comparison — without it a 'EUR' body fell
+  // through the currency-filtered wallet lookup below and surfaced as 404
+  // recipient_not_found, which is wrong on both the status and the party it blames.
+  if (body.currency !== 'USD') {
+    throw new CurrencyMismatchError({ currency: body.currency });
+  }
 
   // Sender wallet. `fromWalletId` is optional and defaults to the principal's own.
   const senderRows = await query<{ id: string; owner_id: string; currency: string }>(
@@ -219,7 +231,11 @@ export async function executeTransfer(
     [principal.userId, body.currency],
   );
   const sender = senderRows.rows[0];
-  if (sender === undefined) throw new RecipientNotFoundError();
+  // The PRINCIPAL has no wallet (KYC not yet approved, so 03 never called openAccount).
+  // Named for the right party: this was RecipientNotFoundError, which told a walletless
+  // sender that the RECIPIENT did not exist — a lie that sends the user chasing the wrong
+  // problem. Same 404 + code as GET /v1/wallets/me's wallet_not_found case (§5.3).
+  if (sender === undefined) throw new NotFoundError('wallet not found');
   if (body.fromWalletId !== undefined && body.fromWalletId !== sender.id) {
     // 403, not 404: the caller named a wallet, and the answer is that it is not theirs.
     throw new ForbiddenWalletError();

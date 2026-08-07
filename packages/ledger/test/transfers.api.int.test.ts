@@ -1,6 +1,6 @@
 import { newId } from '@app/core';
 import { signToken } from '@app/auth';
-import { query } from '@app/db';
+import { query, withTransaction } from '@app/db';
 import { authHeader, idempotencyHeader, useTestDynamoTable, useTestSchema, useTestServer } from '@app/test-support';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -11,6 +11,8 @@ import {
   type RiskGate,
 } from '../src/index.ts';
 import { ensureChartOfAccounts } from '../src/chart-of-accounts.ts';
+import { postEntries } from '../src/post-entries.ts';
+import { cents, FUNDING_CLEARING, withCtx } from './helpers.ts';
 
 /**
  * §9.5. The §5.1 status table is the specification — each row is a case here. The edge is
@@ -51,18 +53,24 @@ async function makeParty(funded = 0): Promise<Party> {
     [accountId, userId],
   );
   if (funded > 0) {
-    await db.pool.query(
-      `INSERT INTO ledger_entries (id, account_id, ref_id, direction, amount_cents, currency,
-                                   state, account_shard)
-       VALUES ($1, $2, $3, 'credit', $4, 'USD', 'settled', shard_of($2)),
-              ($5, 'acc_funding_clearing_usd', $3, 'debit', $4, 'USD', 'settled',
-               shard_of('acc_funding_clearing_usd'))`,
-      [newId('led'), accountId, newId('ref'), funded, newId('led')],
-    );
-    await db.pool.query('UPDATE accounts SET balance_cents = $2 WHERE id = $1', [accountId, funded]);
-    await db.pool.query(
-      `UPDATE accounts SET balance_cents = balance_cents - $1 WHERE id = 'acc_funding_clearing_usd'`,
-      [funded],
+    // Through the FRONT DOOR. The original fixture hand-rolled the legs and then patched
+    // balance_cents with bare pool UPDATEs — duplicating postEntries minus its safety, and
+    // running OUTSIDE withTransaction's retry loop, so 13's audit-chain trigger ("head
+    // advanced concurrently") could kill a beforeEach outright under full-suite load. It
+    // did, once in four gate runs. Funding as a real posting gets the retry budget, the
+    // lock order, and balances that match entries by construction.
+    await withCtx(() =>
+      withTransaction(
+        (tx) =>
+          postEntries(tx, {
+            refId: newId('ref'),
+            legs: [
+              { accountId: FUNDING_CLEARING, direction: 'debit', amountCents: cents(funded) },
+              { accountId, direction: 'credit', amountCents: cents(funded) },
+            ],
+          }),
+        { isolation: 'serializable' },
+      ),
     );
   }
   return {
@@ -191,6 +199,30 @@ describe('§5.1 POST /v1/transfers', () => {
     );
     expect(res.status).toBe(422);
     expect(code(res.json)).toBe('insufficient_funds');
+  });
+
+  it('a non-USD body → 422 currency_mismatch, not a phantom 404', async () => {
+    // Before the review fix the currency-filtered wallet lookup swallowed this and reported
+    // recipient_not_found — wrong status, wrong party blamed.
+    const res = await post(
+      { toHandle: bob.handle, amountCents: 100, currency: 'EUR' },
+      { ...alice.auth, ...idempotencyHeader() },
+    );
+    expect(res.status).toBe(422);
+    expect(code(res.json)).toBe('currency_mismatch');
+  });
+
+  it('a sender with NO wallet is told about THEIR wallet, not a phantom recipient', async () => {
+    // A KYC-unapproved principal has no wallet row. The old path threw
+    // RecipientNotFoundError — "recipient not found" for a recipient that exists — sending
+    // the user to re-check the handle when the problem is their own onboarding.
+    const stranger = signToken({ userId: newId('usr'), scopes: ['wallet:read', 'wallet:write'] });
+    const res = await post(
+      { toHandle: bob.handle, amountCents: 100, currency: 'USD' },
+      { authorization: `Bearer ${stranger}`, ...idempotencyHeader() },
+    );
+    expect(res.status).toBe(404);
+    expect(code(res.json)).toBe('not_found');
   });
 
   it('frozen recipient → 404 (the directory excludes them)', async () => {
@@ -345,13 +377,23 @@ describe('§5.1 POST /v1/transfers', () => {
     );
     const transferId = (res.json as { transferId: string }).transferId;
 
-    const { rows } = await query<{ type: string }>(
-      `SELECT type FROM outbox_events WHERE aggregate_id = $1 OR type = 'ledger.posted'`,
+    // Scoped to THIS transfer's aggregate pair — transferId for the domain event, the
+    // posting's refId for the mechanical one. A global `type = 'ledger.posted'` count was
+    // only ever correct because the funding fixture used to bypass the ledger silently;
+    // once funding became a real posting (finding 18) it rightly emits ledger.posted too.
+    const { rows: hdr } = await query<{ ref_id: string }>(
+      'SELECT ref_id FROM transactions WHERE id = $1',
       [transferId],
     );
-    const types = rows.map((r) => r.type);
-    expect(types.filter((t) => t === 'transfer.completed')).toHaveLength(1);
-    expect(types.filter((t) => t === 'ledger.posted')).toHaveLength(1);
+    const refId = hdr[0]?.ref_id ?? '';
+    expect(refId).toMatch(/^ref_/);
+
+    const { rows } = await query<{ type: string }>(
+      'SELECT type FROM outbox_events WHERE aggregate_id = ANY($1)',
+      [[transferId, refId]],
+    );
+    // Exact set equality: one of each, nothing else riding on either aggregate.
+    expect(rows.map((r) => r.type).sort()).toEqual(['ledger.posted', 'transfer.completed']);
   });
 });
 
@@ -374,12 +416,20 @@ describe('§5.2 GET /v1/transfers/:id and §5.3 GET /v1/wallets/me', () => {
     transferId = (res.json as { transferId: string }).transferId;
   });
 
-  it('serves the transfer to the initiator and to the counterparty', async () => {
-    for (const party of [alice, bob]) {
-      const res = await fetch(`${server.url}/v1/transfers/${transferId}`, { headers: party.auth });
+  it('serves the transfer to both parties, with the counterparty from the VIEWER\'s seat', async () => {
+    // The counterparty is the OTHER party, whoever is asking. The pre-review join keyed on
+    // t.counterparty_id unconditionally, so bob — the recipient — saw his own handle as the
+    // counterparty of money he received.
+    const seats: [Party, Party][] = [
+      [alice, bob],
+      [bob, alice],
+    ];
+    for (const [viewer, other] of seats) {
+      const res = await fetch(`${server.url}/v1/transfers/${transferId}`, { headers: viewer.auth });
       expect(res.status).toBe(200);
-      const body = (await res.json()) as Record<string, unknown>;
+      const body = (await res.json()) as { counterparty: { handle: string } | null } & Record<string, unknown>;
       expect(body).toMatchObject({ transferId, status: 'completed', amountCents: 1_234 });
+      expect(body.counterparty?.handle, `viewer ${viewer.handle}`).toBe(`@${other.handle}`);
     }
   });
 
