@@ -132,10 +132,16 @@
 - id: N3
   statement: Money-movement latency p50 < 200 ms, p99 < 800 ms
   disposition: owned
-  gap: "GAP-1 — no split owns the money-movement latency assertion; proposal: assign to 02 in the shape of 09's N4 smoke"
+  # GAP-1 CLOSED. The audit proposed "assign to 02 in the shape of 09's N4 smoke"; that test
+  # now exists and measures the whole endpoint (auth, idempotency, resolution, risk gate,
+  # SERIALIZABLE posting, header, both outbox events). Measured p50 15 ms / p99 27 ms against
+  # the 200/800 budget, with 06's 50 ms risk deadline as the known upper bound on what a real
+  # scorer can add. Removing the `gap:` key is the deliberate edit the map's header demands.
   claims:
     - split: 02-ledger-core
-      role: proposed owner — the budget belongs with the write path
+      role: sole — the budget belongs with the write path
+      tests:
+        - "N3 smoke — money-movement latency (closes GAP-1) > p50 < 200 ms, p99 < 800 ms over 60 transfers"
 - id: N4
   statement: Read latency p50 < 50 ms, p99 < 150 ms
   disposition: owned

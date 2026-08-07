@@ -130,8 +130,14 @@ describe('the coverage audit (§9.1)', () => {
     for (const id of ['N1', 'N6', 'N9', 'M2']) {
       expect(map.find((e) => e.id === id)?.disposition, id).toBe('shared');
     }
-    // GAP-1 (N3) is still open and must be RECORDED, not lost; the rest closed by evidence.
-    expect(map.find((e) => e.id === 'N3')?.gap).toContain('GAP-1');
+    // GAP-1 (N3) is CLOSED: 02 now owns the money-movement latency budget with a real smoke
+    // (see its `tests:` entry). What this pins is the shape of a closure — a claim with a
+    // discharging test and NO `gap:` key — because "we closed it" must mean the map lost the
+    // gap row AND gained a test, never just the former. Any surviving `gap:` row anywhere is
+    // still reported by the audit at runtime; that is the live check, this is the structural one.
+    const n3 = map.find((e) => e.id === 'N3');
+    expect(n3?.gap, 'GAP-1 should be closed, not merely reworded').toBeUndefined();
+    expect(n3?.claims.flatMap((c) => c.tests ?? []).length, 'N3 closed with no test').toBeGreaterThan(0);
     const result = checkCoverage(map, ids, new Map());
     // With an empty report everything non-gap fails on missing tests — proving the real
     // map's tests are load-bearing, not decorative.
