@@ -279,8 +279,13 @@ needs headroom beyond OpenSearch's 512 MB heap. Recover and reduce test parallel
 
 ```bash
 docker compose -f infra/compose.yaml up -d --wait
-npm run verify -- --maxWorkers=4
+VITEST_MAX_WORKERS=4 npm run verify
 ```
+
+Use the environment variable, not `npm run verify -- --maxWorkers=4`: `verify` is a chain of
+five scripts, so `--` appends the flag to the *last* one (`coverage:audit`, which ignores it)
+and vitest never sees it. `VITEST_MAX_WORKERS` is read by `vitest.config.ts` and defaults to
+8. CI sets it to 4 for the same reason — a 4-vCPU runner.
 
 **Time-based tests fail inexplicably** (history search returns empty, expiry gates don't
 trigger). The Docker VM's clock has drifted ahead of the host. Production code compares host
