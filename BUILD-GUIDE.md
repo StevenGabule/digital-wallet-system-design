@@ -83,7 +83,7 @@ running natively on your machine will not collide:
 npm run db:migrate
 ```
 
-Applies `infra/migrations/0001` through `0023` in order. These are **plain SQL files**, not an
+Applies `infra/migrations/0001` through `0024` in order. These are **plain SQL files**, not an
 ORM's generated output — the ledger's core mechanism is fixed-order `SELECT … FOR UPDATE`
 under `SERIALIZABLE`, and hiding that behind an ORM escape hatch would obscure the one part
 that must stay legible.
@@ -128,7 +128,7 @@ against real Postgres semantics, real SQS delivery behavior, and real LocalStack
 # The stack is healthy
 docker compose -f infra/compose.yaml ps
 
-# The schema is at 23 migrations
+# The schema is at 24 migrations
 docker exec wallet-postgres-1 psql -U wallet -d wallet -c \
   "SELECT count(*) FROM schema_migrations"
 

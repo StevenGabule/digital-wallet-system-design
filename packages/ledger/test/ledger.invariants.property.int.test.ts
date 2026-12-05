@@ -130,24 +130,29 @@ describe('§9.8 ledger invariants under a random operation sequence', () => {
     expect(await findDrift(), `seed ${SEED}`).toEqual([]);
 
     // 3. No user_wallet or merchant_payout ever went negative — verified by REPLAYING the
-    //    entries in created_at order, not by trusting the final balance. A final balance of
+    //    entries in COMMIT order, not by trusting the final balance. A final balance of
     //    zero is consistent with having dipped negative and recovered.
-    //    A posting is ATOMIC: its legs share one created_at (transaction start) and commit
-    //    together, so the invariant only exists at posting BOUNDARIES. Replaying leg by leg
-    //    with random `led_` ids as the tiebreak would interleave a group's own legs (a
-    //    settle debit before its pending-release mirror) and flag a mid-transaction state
-    //    no reader can ever observe.
+    //    A posting is ATOMIC: its legs commit together, so the invariant only exists at
+    //    posting BOUNDARIES. Replaying leg by leg with random `led_` ids as the tiebreak
+    //    would interleave a group's own legs (a settle debit before its pending-release
+    //    mirror) and flag a mid-transaction state no reader can ever observe.
+    //    Order by the writing transaction's id (xmin), not created_at: created_at is now(),
+    //    the transaction's START read off the wall clock, and a clock step backwards between
+    //    two of the strictly sequential operations above replays a debit before the credit
+    //    that funded it — a false "went negative". xmin is one value per posting (one
+    //    multi-row INSERT) and, for transactions run one after another, rises in commit order.
+    //    ponytail: xmin is 32-bit, so a run straddling xid wraparound would misorder. Upgrade
+    //    trigger: a test database whose xid counter nears 2^32.
     const { rows: replay } = await query<{
       account_id: string;
       signed_amount_cents: string;
       state: string;
-      ref_id: string;
-      created_at: Date;
+      txn: string;
     }>(
-      `SELECT e.account_id, e.signed_amount_cents::text, e.state::text, e.ref_id, e.created_at
+      `SELECT e.account_id, e.signed_amount_cents::text, e.state::text, e.xmin::text AS txn
          FROM ledger_entries e JOIN accounts a ON a.id = e.account_id
         WHERE a.kind IN ('user_wallet', 'merchant_payout')
-        ORDER BY e.created_at, e.ref_id, e.id`,
+        ORDER BY e.xmin::text::bigint, e.id`,
     );
     const settled = new Map<string, bigint>();
     const pending = new Map<string, bigint>();
@@ -166,9 +171,8 @@ describe('§9.8 ledger invariants under a random operation sequence', () => {
     };
     let group: string | undefined;
     for (const r of replay) {
-      const key = `${r.created_at.toISOString()}|${r.ref_id}`;
-      if (group !== undefined && key !== group) assertNonNegative();
-      group = key;
+      if (group !== undefined && r.txn !== group) assertNonNegative();
+      group = r.txn;
       const amount = BigInt(r.signed_amount_cents);
       if (r.state === 'settled') {
         settled.set(r.account_id, (settled.get(r.account_id) ?? 0n) + amount);

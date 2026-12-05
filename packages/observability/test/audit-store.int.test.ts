@@ -3,7 +3,7 @@
  * the only writer; wallet_app/app_rw holds NOTHING on the table.
  */
 import { Money, newId, runWithContext } from '@app/core';
-import { getPool, query, withTransaction } from '@app/db';
+import { getPool, migrate, query, withTransaction } from '@app/db';
 import { ensureChartOfAccounts, postEntries } from '@app/ledger';
 import { useTestSchema } from '@app/test-support';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -453,5 +453,91 @@ describe('the off-database copy (§6.3)', () => {
     const again = await exportLedgerMutationsHour(now);
     expect(again.key).toBe(key);
     expect(again.records).toBeGreaterThanOrEqual(records);
+  }, 60_000);
+});
+
+describe('unrelated chains never cancel each other (0024)', () => {
+  it('two schemas appending to adjacent chains both commit under SERIALIZABLE', async () => {
+    // Postgres SSI records an index read as a lock on the whole leaf PAGE. Every append reads
+    // its chain head through ledger_mutations_chain_uniq, so two transactions appending to
+    // DIFFERENT chains whose heads share a page each read the page the other then writes —
+    // a write-skew cycle over no shared data, and Postgres cancels one with 40001. That is
+    // the flake class that failed CI: the audit store is global, so suites in separate
+    // schemas collided through it. 0024 fires the audit triggers at COMMIT instead.
+    //
+    // "<this schema>_b" sorts immediately after this schema, and shard 999 / shard 0 are the
+    // last / first chain key of each, so the two heads are adjacent index entries. Two
+    // schemas share nothing but the audit store, so a 40001 here can only come from it.
+    const sibling = `${db.schema}_b`;
+    await db.pool.query(`CREATE SCHEMA "${sibling}"`);
+    const a = await getPool().connect();
+    const b = await getPool().connect();
+    try {
+      await migrate({ schema: sibling });
+      await b.query(`SET search_path TO "${sibling}", public`);
+
+      const onShard = async (shard: number): Promise<string> => {
+        const { rows } = await a.query<{ id: string }>(
+          `SELECT 'acc_' || md5(g::text) AS id FROM generate_series(1, 100000) g
+            WHERE shard_of('acc_' || md5(g::text)) = $1 LIMIT 1`,
+          [shard],
+        );
+        return rows[0]!.id;
+      };
+      const idA = await onShard(999);
+      const idB = await onShard(0);
+      const open = `INSERT INTO accounts (id, kind, owner_id, currency)
+                    VALUES ($1, 'user_wallet', $2, 'USD')`;
+      await a.query(open, [idA, newId('usr')]);
+      await b.query(open, [idB, newId('usr')]);
+      const { rows: between } = await a.query<{ n: string }>(
+        `SELECT count(*)::text AS n FROM audit.ledger_mutations
+          WHERE chain_key > $1 AND chain_key < $2`,
+        [`${db.schema}:999`, `${sibling}:0`],
+      );
+      expect(Number(between[0]?.n), 'no chain sorts between the two heads').toBe(0);
+
+      // No parameters, so the simple protocol runs both statements. The correlation id keeps
+      // these rows out of the "unattributed" count other tests in this file assert on.
+      const begin = (c: typeof a) =>
+        c.query(`BEGIN ISOLATION LEVEL SERIALIZABLE;
+                 SELECT set_config('wallet.correlation_id', 'chain-isolation-test', true)`);
+      const setStatus = (c: typeof a, id: string, status: string) =>
+        c.query(`UPDATE accounts SET status = $2::account_status WHERE id = $1`, [id, status]);
+
+      await begin(a);
+      await setStatus(a, idA, 'frozen'); // A appends to its chain
+      await begin(b);
+      await setStatus(b, idB, 'frozen'); // B appends to the page A read
+      await b.query('COMMIT');
+      const finishA = async (): Promise<void> => {
+        await setStatus(a, idA, 'active'); // A appends to the page B read
+        await a.query('COMMIT');
+      };
+      await expect(finishA()).resolves.toBeUndefined();
+
+      // Scoped by chain key: the ids are deterministic, and the global store keeps every
+      // earlier run's rows for them.
+      const { rows: audited } = await a.query<{ chain_key: string; n: string }>(
+        `SELECT chain_key, count(*)::text AS n FROM audit.ledger_mutations
+          WHERE chain_key = ANY($1) AND subject_id = ANY($2) AND mutation = 'status_changed'
+          GROUP BY chain_key ORDER BY chain_key`,
+        [
+          [`${db.schema}:999`, `${sibling}:0`],
+          [idA, idB],
+        ],
+      );
+      expect(audited).toEqual([
+        { chain_key: `${db.schema}:999`, n: '2' },
+        { chain_key: `${sibling}:0`, n: '1' },
+      ]);
+    } finally {
+      await a.query('ROLLBACK').catch(() => undefined);
+      await b.query('ROLLBACK').catch(() => undefined);
+      await b.query('RESET ALL').catch(() => undefined);
+      a.release();
+      b.release();
+      await db.pool.query(`DROP SCHEMA IF EXISTS "${sibling}" CASCADE`);
+    }
   }, 60_000);
 });
