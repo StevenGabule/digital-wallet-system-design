@@ -16,7 +16,7 @@ Backend and API only. No mobile or web client.
 |---|---|
 | Splits | **13 / 13** closed |
 | Requirements | **41 / 41** discharged, **0 gaps** — each mapped to a named passing test in [`infra/coverage/requirements.yaml`](infra/coverage/requirements.yaml) |
-| Tests | **1232 passing** across 134 files — 32.5k lines of source against 26.2k lines of test |
+| Tests | **1233 passing** across 134 files — 32.5k lines of source against 26.3k lines of test |
 | Gate | `npm run verify` → typecheck + lint + smoke + full suite + coverage audit, exit 0 |
 
 Integration tests run against the live Docker stack. There are no mocks for infrastructure
@@ -40,7 +40,7 @@ Needs Node ≥ 24.12 and Docker with ~4 GB available.
 ```bash
 npm install
 npm run infra:up          # Postgres, LocalStack, Redis, OpenSearch — waits for healthy
-npm run db:migrate        # 23 SQL migrations, checksummed
+npm run db:migrate        # 24 SQL migrations, checksummed
 npm run infra:bootstrap   # DynamoDB table, event bus, queues, buckets
 npm run verify            # the full gate
 ```

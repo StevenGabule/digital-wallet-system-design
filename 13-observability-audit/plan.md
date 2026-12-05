@@ -131,6 +131,21 @@ that event is the join-seeker, so it never plants the saga anchor, and a webhook
 before the origin's events retries immediately (visibility 0) rather than waiting out the
 timeout. Proven end to end by the §9.2 ride-along.
 
+**D20 — the audit triggers fire at COMMIT (`0024_audit_triggers_at_commit`, post-close).**
+D3 keeps chains apart logically, not physically. SSI records the head lookup on
+`ledger_mutations_chain_uniq` as a lock on the whole leaf page, so two SERIALIZABLE
+transactions appending to DIFFERENT chains whose heads share a page read what the other
+writes, and Postgres cancels one (40001) though they share no data. Short chains share
+pages: briefly in production after launch, permanently in the test fleet, where every suite
+starts fresh chains in the one global store. CI went red on it — a suite that runs one
+transaction at a time exhausted its five retries on cancellations caused by OTHER suites.
+Both triggers are now `DEFERRABLE INITIALLY DEFERRED` constraint triggers: a transaction's
+appends run as one burst at its serialization point, so an edge through a shared page only
+runs from an earlier committer to a later one, which SSI does not cancel. Same rows, same
+transaction; D4's 40001 now surfaces from COMMIT, which `withTransaction` already retries.
+Proven by the audit-store test "two schemas appending to adjacent chains both commit" —
+red before 0024, green after.
+
 ## 2. Build order
 
 Stage A: migrations 0019–0022 + `@app/observability` core (tracing, mode client, SLI
