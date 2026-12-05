@@ -5,7 +5,12 @@ import { configDefaults, defineConfig } from 'vitest/config';
 //   + outbox-publisher process (~5) + psql/pgAdmin headroom
 //   = well under compose's max_connections=200.
 // Later sections rely on this budget holding. Change both numbers together.
-const MAX_WORKERS = 8;
+// VITEST_MAX_WORKERS lowers this for a smaller machine (CI runners are 4 vCPU, where 8
+// workers oversubscribe the cores and provoke the two documented flake classes). Lowering
+// only shrinks the connection budget, so that direction is always safe; raising it means
+// revisiting DB_POOL_MAX with it. `|| 8` so an empty or malformed value falls back rather
+// than resolving to maxWorkers: 0.
+const MAX_WORKERS = Number(process.env.VITEST_MAX_WORKERS) || 8;
 const TEST_DB_POOL_MAX = '5';
 
 // Integration suites need the live Compose stack; they are named *.int.test.ts.

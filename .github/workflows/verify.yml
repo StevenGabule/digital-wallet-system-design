@@ -1,0 +1,76 @@
+name: verify
+
+# The same gate the BUILD-GUIDE tells a human to run: typecheck, lint, smoke, the whole
+# suite against the live Compose stack, then split 13's coverage audit. There are no mocks
+# for infrastructure in this project, so CI boots the real four containers — a job that
+# skipped them could only run the unit project and would report green on ~15% of the tests.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    # A full pass is ~3 min locally. 30 leaves room for image pulls on a cold cache while
+    # still failing fast if a container never reaches healthy.
+    timeout-minutes: 30
+    env:
+      # 4-vCPU runner. vitest.config.ts defaults to 8 workers, which oversubscribes the
+      # cores and provokes exactly the two flake classes this repo documents (LocalStack
+      # reordering FIFO messages under load, OpenSearch OOM-killed at 512 MB heap).
+      # 4 x DB_POOL_MAX=5 = 20 Postgres connections, well under max_connections=200.
+      VITEST_MAX_WORKERS: 4
+    steps:
+      - uses: actions/checkout@v4
+
+      # No version pinned here on purpose: .npmrc sets engine-strict=true, so `npm ci`
+      # hard-fails against package.json's `engines.node` (>=24.12) rather than letting a
+      # too-old runtime fail later as a confusing type-stripping error.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - run: npm ci
+
+      # OpenSearch wants 262144 mmap areas; an Ubuntu runner defaults to 65530. Docker
+      # Desktop and Colima already raise this, which is why the stack comes up locally
+      # without it. `discovery.type=single-node` puts OpenSearch in development mode where
+      # that bootstrap check is a warning rather than fatal, so this may be redundant — one
+      # sysctl is cheaper than diagnosing a container that only dies on the runner.
+      - name: Raise vm.max_map_count for OpenSearch
+        run: sudo sysctl -w vm.max_map_count=262144
+
+      # --wait blocks until all four report healthy, and materializes .env from
+      # .env.example, which the migrate/bootstrap steps and test/setup.ts both read.
+      - name: Start the Compose stack
+        run: npm run infra:up
+
+      - run: npm run db:migrate
+
+      # Separate from migrate, and strictly before the tests: LocalStack answers PutEvents
+      # against a nonexistent bus with FailedEntryCount 0, so a suite running before the
+      # bus exists would mark outbox rows published while publishing nothing.
+      - run: npm run infra:bootstrap
+
+      - run: npm run verify
+
+      # A container that dies during the run (OpenSearch OOM is the known one) otherwise
+      # surfaces only as an unrelated-looking connection error in some suite's output.
+      - name: Container logs on failure
+        if: failure()
+        run: docker compose -f infra/compose.yaml logs --tail=100
+
+      # This suite's known flake classes are contention-sensitive, so a red run names a
+      # DIFFERENT suite each time. The JSON report carries per-test timings and the full
+      # failure message, which is what distinguishes "a real regression" from "the
+      # documented FIFO-reorder / audit-chain-contention flake" without re-running.
+      - name: Test report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vitest-report
+          path: .vitest-report.json
+          if-no-files-found: ignore
