@@ -219,6 +219,12 @@ describe('the by-construction audit (§6.8)', () => {
     // (issue, activate, freeze, unfreeze via one loop, cancel, controls).
     const cardRoutesSrc = await readFile(join(REPO, 'packages/cards/src/routes.ts'), 'utf8');
     expect(cardRoutesSrc.match(/panGuard\(\)/g)?.length).toBe(5);
+    // Split 16 (plan D19): the two chargeback routes with a body, request and reject. The
+    // reject reason lands in card_chargebacks.rejected_reason.
+    const chargebackRoutesSrc = await readFile(join(REPO, 'packages/cards/src/chargeback-routes.ts'), 'utf8');
+    expect(chargebackRoutesSrc.match(/panGuard\(\)/g)?.length).toBe(2);
+    expect(chargebackRoutesSrc).toMatch(/'\/support\/disputes\/:id\/chargeback',\s*\{ preHandler: \[[^\]]*panGuard\(\)/);
+    expect(chargebackRoutesSrc).toMatch(/'\/support\/card-chargebacks\/:id\/reject',\s*\{ preHandler: \[[^\]]*panGuard\(\)/);
   });
 
   it('no route anywhere accepts accountId + direction + amountCents — the raw-posting shape', async () => {

@@ -112,6 +112,12 @@ export class SimulatedCardIssuingProcessor implements CardIssuingProcessor {
     this.#chargebackScript.push(...outcomes);
   }
 
+  /** The answer the processor gave (or would give again) for a chargeback, for driving the
+   *  network's side in tests: a representment names the case id from this answer. */
+  chargebackAnswer(chargebackId: string): FileChargebackAnswer | undefined {
+    return this.#chargebacks.get(chargebackId);
+  }
+
   /** What the network holds, including chargebacks whose acceptance we never heard. */
   filedChargebackIds(): string[] {
     return [...this.#chargebacks.entries()].filter(([, a]) => a.accepted).map(([id]) => id);
