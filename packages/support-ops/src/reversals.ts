@@ -89,6 +89,22 @@ export async function loadGroupLegs(tx: Tx, refId: string): Promise<OriginalLeg[
   });
 }
 
+/**
+ * 16-card-chargebacks/spec.md §6.7: a card movement is never reversed here. A reversal would move
+ * `card_settlement` with no network movement behind it, so the network still collects: the
+ * platform pays twice. The only remedy is an issuer chargeback through the network (split 16).
+ */
+async function assertNotCardMovement(tx: Tx, refId: string): Promise<void> {
+  const { rows } = await tx.query(`SELECT 1 FROM card_transactions WHERE ref_id = $1`, [refId]);
+  if (rows.length > 0) {
+    throw new ConflictError(
+      'original_not_reversible',
+      'a card movement is charged back through the network, not reversed',
+      { use: 'card_chargeback' },
+    );
+  }
+}
+
 /** Locked availability for the constrained accounts the plan will debit. */
 async function lockedAvailability(
   tx: Tx,
@@ -189,6 +205,7 @@ export async function requestReversal(
     if (input.shape === 'partial_reversal' && input.amountCents === undefined) {
       throw new AppError({ code: 'amount_required_for_partial', httpStatus: 422, message: 'partial reversals need amountCents' });
     }
+    await assertNotCardMovement(tx, input.originalRefId);
     const legs = await loadGroupLegs(tx, input.originalRefId);
     if (legs.length === 0) {
       throw new AppError({ code: 'ref_not_found', httpStatus: 404, message: 'no ledger group for that ref' });
@@ -364,6 +381,11 @@ export async function executeReversal(
     (request.status === 'pending_approval' && !request.requires_approval);
   if (!executable) {
     throw new ConflictError('request_not_pending', `the request is ${request.status}`);
+  }
+  // The posting path's own check, so a request created before the guard or written directly
+  // (as ingestChargeback does) cannot reverse a card movement either.
+  if (request.original_ref_id !== null) {
+    await assertNotCardMovement(tx, request.original_ref_id);
   }
 
   let plan: PlannedReversal;

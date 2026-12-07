@@ -502,14 +502,19 @@ sweep and its §9.1 invariants generalize unchanged once they range over all fiv
 
 ### 6.7 Closing 10's reversal path for card movements
 
-`planReversal` and `requestReversal` look the target `ref_id` up in `card_transactions`. Any hit is
-`409 original_not_reversible` with `details: { use: 'card_chargeback' }`. That covers all shapes,
-`full_reversal` and `partial_reversal` included.
+**Shipped ahead of this split** (`fix/card-reversal-guard`); 16 relies on it and does not add it
+again.
+
+`requestReversal` (the agent's path) and `executeReversal` (the single posting path, which also
+covers `ingestChargeback`'s system path) look the target `ref_id` up in `card_transactions`, for every
+kind. Any hit is `409 original_not_reversible` with `details: { use: 'card_chargeback' }`. That covers
+every shape with a target ref, `full_reversal`, `partial_reversal` and `representment_restore`
+included.
 
 A card movement is the network's money as much as ours. A posting that moves `card_settlement` without
-a network movement behind it is a promise the network never made. `suspense_write_off` and
-`representment_restore` target suspense positions and reversal groups, not card movements, and are
-unaffected.
+a network movement behind it is a promise the network never made. `suspense_write_off` targets a
+suspense position, not a ref, and is unaffected; a `representment_restore` of a reversal group passes,
+because a reversal group is not a card movement.
 
 ### 6.8 Degraded mode
 
