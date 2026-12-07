@@ -368,10 +368,15 @@ finding S1, the amount cap, belongs to the spec, and D11 follows whatever spec �
 - **0034 validates four, not three.** The upgrade test (`chargeback-upgrade.int.test.ts`; 14's
   `upgrade.int.test.ts` keeps its name) pins all four names and their `convalidated`.
 
-**V2 — `postNetworkDebit` takes the movement kind, not a header type.** D11's signature passed
-`headerType` beside `kind`. The header type is a function of the kind (`capture` and
-`force_capture` → `card_purchase`, `representment` → `card_representment`), so `movements.ts` maps
-it and a caller cannot pair the wrong two.
+**V2 — the shared debit, as built.**
+- **The kind, not a header type:** D11's signature passed `headerType` beside `kind`. The header
+  type is a function of the kind (`capture` and `force_capture` → `card_purchase`,
+  `representment` → `card_representment`), so `movements.ts` maps it and a caller cannot pair the
+  wrong two.
+- **The shortfall event leaves the body too:** D11 kept `card.shortfall.recorded` inside the
+  shared debit. Moving only the purchase event out (P1) put the shortfall ahead of the purchase,
+  and 14's lifecycle suite pins the order. `recordShortfall` now builds the event, and each caller
+  emits it after its own, so 14's suites pass unchanged.
 
 **V3 — `decline_reason` must start with a letter and carry no PAN.** D20 gave `^[a-z0-9_]{1,64}$`.
 An all-digit code could be a card number, so the CHECK is `^[a-z][a-z0-9_]{0,63}$` plus
