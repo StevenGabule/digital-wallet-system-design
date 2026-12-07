@@ -56,17 +56,22 @@ export {
   assignDispute,
   attachEvidence,
   closeIfSettled,
+  evidenceForFiling,
   ingestChargeback,
   ingestChargebackOutcome,
+  lockDispute,
   mapDispute,
+  markEvidenceSubmitted,
   openCustomerDispute,
   submitRepresentment,
   sweepDisputeDeadlines,
   transitionDispute,
   type CardNetworkChargebackEvent,
   type Dispute,
+  type DisputeRow,
+  type FilingEvidence,
   type SupportActor,
 } from './disputes.ts';
 export { CHARGEBACK_QUEUE, consumeChargebacksOnce, ensureSupportQueues } from './consumer.ts';
-export { presignEvidenceGet, supportRoutes } from './routes.ts';
+export { presignEvidenceGet, requireAgent, supportRoutes } from './routes.ts';
 export { ensureAuditExportBucket, exportAuditHour } from './export.ts';

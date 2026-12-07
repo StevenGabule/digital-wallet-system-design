@@ -223,7 +223,7 @@ export const PAN_ALLOWLIST: PanAllowlistEntry[] = [
   { table: 'disputes', column: 'subject_txn_id', reason: 'code-generated prefixed id; the generator never emits bare digit runs', guardedBy: 'id shape by construction + Luhn live sweep' },
   { table: 'disputes', column: 'subject_account_id', reason: 'code-generated prefixed id; the generator never emits bare digit runs', guardedBy: 'id shape by construction + Luhn live sweep' },
   { table: 'disputes', column: 'assigned_agent_id', reason: 'code-generated prefixed id; the generator never emits bare digit runs', guardedBy: 'id shape by construction + Luhn live sweep' },
-  { table: 'disputes', column: 'network_case_id', reason: 'the rail provider event id (evt_*) doubling as the case id (10 plan D3)', guardedBy: 'id shape by construction + Luhn live sweep' },
+  { table: 'disputes', column: 'network_case_id', reason: "the rail provider event id (evt_*) doubling as the case id (10 plan D3); for a cardholder dispute, the card processor's case id copied at filing (16 §3.3)", guardedBy: 'id shape by construction; card processor answer scanned by findPanPath before it is stored (16 plan D10) + Luhn live sweep' },
   { table: 'disputes', column: 'reason_code', reason: 'closed vocabulary of codes/reasons written by our own code', guardedBy: 'writer emits codes only + Luhn live sweep' },
   { table: 'disputes', column: 'network_reason_code', reason: 'allow-listed network scheme codes', guardedBy: 'writer emits codes only + Luhn live sweep' },
   { table: 'disputes', column: 'reason_text', reason: 'operator/user-facing short text', guardedBy: 'panGuard preHandler on every mutating route' },
@@ -274,8 +274,11 @@ export const PAN_ALLOWLIST: PanAllowlistEntry[] = [
   //    and keys are scanned again after (14 §6.7, plan V8) ──
   { table: 'card_authorizations', column: 'network_auth_id', reason: "the processor's authorization id, copied from the webhook", guardedBy: 'card webhook Luhn scan of the raw body, then of every parsed value and key + Luhn live sweep' },
   { table: 'card_authorizations', column: 'merchant_name', reason: 'merchant descriptor sent by the card network', guardedBy: 'card webhook Luhn scan of the raw body, then of every parsed value and key + Luhn live sweep' },
-  { table: 'card_transactions', column: 'network_txn_id', reason: "the processor's clearing or refund id, copied from the webhook", guardedBy: 'card webhook Luhn scan of the raw body, then of every parsed value and key + Luhn live sweep' },
+  { table: 'card_transactions', column: 'network_txn_id', reason: "the processor's clearing, refund or representment id, copied from the webhook; for a chargeback, the id in the processor's filing answer (16 §3.1)", guardedBy: 'card webhook Luhn scan of the raw body, then of every parsed value and key; filing answer scanned by findPanPath before tx2 (16 plan D10) + Luhn live sweep' },
   { table: 'card_transactions', column: 'merchant_name', reason: 'merchant descriptor sent by the card network', guardedBy: 'card webhook Luhn scan of the raw body, then of every parsed value and key + Luhn live sweep' },
   { table: 'card_network_events', column: 'provider_event_id', reason: "the processor's event id, the webhook dedupe key", guardedBy: 'card webhook Luhn scan of the raw body, then of every parsed value and key + Luhn live sweep' },
   { table: 'card_network_events', column: 'outcome', reason: 'the response we returned: ids, enums and integer cents only', guardedBy: 'contains_pan_like CHECK on the column' },
+  // Split 16 (plan D20).
+  { table: 'card_chargebacks', column: 'network_case_id', reason: "the card processor's case id, from its synchronous filing answer", guardedBy: 'filing answer scanned by findPanPath before tx2 (plan D10) + Luhn live sweep' },
+  { table: 'card_chargebacks', column: 'rejected_reason', reason: "the approving agent's free-text reason for rejecting a chargeback request", guardedBy: 'panGuard on the reject route + contains_pan_like CHECK on the column' },
 ];

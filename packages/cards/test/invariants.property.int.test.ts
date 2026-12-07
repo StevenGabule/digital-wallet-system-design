@@ -6,7 +6,8 @@
 import { findDrift, wholeLedgerSum } from '@app/ledger';
 import { useTestSchema } from '@app/test-support';
 import { describe, expect, it } from 'vitest';
-import { CARD_SETTLEMENT, expireCardAuthorizations } from '../src/network.ts';
+import { CARD_SETTLEMENT } from '../src/movements.ts';
+import { expireCardAuthorizations } from '../src/network.ts';
 import { IssuingNetworkDriver, type SignedNetworkMessage } from '../src/network-driver.ts';
 import { balanceOf, cardholder, type Cardholder, deliver, issued, setMode, withCtx } from './helpers.ts';
 

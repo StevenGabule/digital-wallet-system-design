@@ -62,6 +62,8 @@ export const ID_PREFIXES = [
   'crd',
   'iau',
   'ict',
+  // Split 16 (plan D3): issuer chargebacks.
+  'icb',
 ] as const;
 
 export type IdPrefix = (typeof ID_PREFIXES)[number];

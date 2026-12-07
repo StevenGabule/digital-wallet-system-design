@@ -137,9 +137,12 @@ copies `rvr_no_self_approval` and `rvr_four_eyes` as `icb_no_self_approval` and 
 - **No `reversesRefId`.** The chargeback is a network movement that 15 settles, not a reversal of the
   capture's posting group. 02's cap on reversals sums against the original group, so the later
   representment debit would trip it. The chargeback has its own caps instead:
-  - the amount cap exactly as spec §6.3 defines it (review S1 may widen it to subtract refunds linked
-    by authorization), checked in tx1 and again in tx2 under the capture lock;
-  - the unique `capture_txn_id`.
+  - the amount cap exactly as spec §6.3 defines it (`chargeable`, net of refunds linked by
+    authorization and of live chargebacks on sibling captures), checked in tx1 and re-checked by
+    `approveChargeback`, both SERIALIZABLE with plain reads. Neither tx2 nor the re-drive re-checks
+    it: once the processor accepts, the network holds the chargeback and the ledger must follow
+    (spec S1a). A refund after approval is reported by 14's handler as `refund_after_filing`;
+  - the partial unique indexes `icb_one_live_per_dispute` and `icb_one_live_per_capture` (spec S4).
 
   Reviewed (Q1): 02 uses `reversesRefId` only to let a reversal debit a frozen account, and these
   postings are a credit and a debit that `splitClearing` already zeroes on a frozen wallet. 0021's

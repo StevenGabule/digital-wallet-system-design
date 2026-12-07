@@ -8,7 +8,8 @@ import { claimExpiredHolds, releaseHold } from '@app/ledger';
 import { useTestSchema } from '@app/test-support';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { cancelCard } from '../src/cards.ts';
-import { CARD_SETTLEMENT, expireCardAuthorizations, SUSPENSE } from '../src/network.ts';
+import { CARD_SETTLEMENT, SUSPENSE } from '../src/movements.ts';
+import { expireCardAuthorizations } from '../src/network.ts';
 import { IssuingNetworkDriver } from '../src/network-driver.ts';
 import {
   authorizationRow,

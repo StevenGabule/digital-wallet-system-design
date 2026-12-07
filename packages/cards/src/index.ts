@@ -13,13 +13,12 @@ export {
   updateSpendingControls,
 } from './cards.ts';
 export {
-  CARD_SETTLEMENT,
   expireCardAuthorizations,
   type NetworkDeps,
   parseNetworkMessage,
   receiveNetworkMessage,
-  SUSPENSE,
 } from './network.ts';
+export { CARD_SETTLEMENT, SUSPENSE } from './movements.ts';
 export { IssuingNetworkDriver, type MerchantOpts, networkId, type SignedNetworkMessage } from './network-driver.ts';
 export {
   type IssuerSettlementLine,

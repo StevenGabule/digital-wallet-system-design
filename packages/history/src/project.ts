@@ -18,6 +18,8 @@ const TYPE_MAP: Readonly<Record<string, TxnType>> = {
   reversal: 'reversal',
   adjustment: 'adjustment',
   card_purchase: 'card_purchase', // split 14 — a card refund is 02's plain `refund`
+  card_chargeback: 'card_chargeback', // split 16 — the issuer's chargeback credit
+  card_representment: 'card_representment', // split 16 — the merchant's representment debit
 };
 
 /** The system-side counterparty when the other leg(s) are internal accounts. */
@@ -26,6 +28,11 @@ function systemCounterparty(txnType: TxnType, note: string | null): Counterparty
   // name the network sent, which 14 writes into the header's note.
   if (txnType === 'card_purchase') {
     return { kind: 'card', id: 'card', handle: null, displayName: note ?? 'Card purchase' };
+  }
+  // Split 16: a chargeback and a representment carry the disputed purchase's merchant name.
+  if (txnType === 'card_chargeback' || txnType === 'card_representment') {
+    const fallback = txnType === 'card_chargeback' ? 'Card chargeback' : 'Card representment';
+    return { kind: 'card', id: 'card', handle: null, displayName: note ?? fallback };
   }
   const kind = txnType === 'topup' || txnType === 'withdrawal' ? 'bank' : 'system';
   return { kind, id: kind, handle: null, displayName: kind === 'bank' ? 'Bank transfer' : 'System' };
