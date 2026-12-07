@@ -246,21 +246,23 @@ export const ISSUER_HEADER =
   'business_date,network_txn_id,record_type,amount_cents,interchange_cents,currency,cleared_at';
 const BUSINESS_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const NETWORK_ID = /^[A-Za-z0-9_-]{1,64}$/;
+type IssuerLineType = 'purchase' | 'refund' | 'chargeback' | 'representment';
+const ISSUER_LINE_TYPES: ReadonlySet<string> = new Set<IssuerLineType>(['purchase', 'refund', 'chargeback', 'representment']);
 
 export const issuerParser: SettlementFileParser = {
   rail: 'card_issuing',
   parse(bytes: Buffer): ParsedFile {
     const { rows, trailer } = csvRows(bytes.toString('utf8'), ISSUER_HEADER, 'issuer_settlement');
-    // T,<business_date>,<count>,<purchases>,<refunds>,<net interchange>,<declared net>. The date
-    // rides the trailer so a report with no lines still names its day.
-    if (trailer.length !== 7) throw new FileUnparsable(`issuer_settlement: trailer has ${trailer.length} fields`);
+    // T,<business_date>,<count>,<purchases>,<refunds>,<chargebacks>,<representments>,
+    // <net interchange>,<declared net> (split 16 plan D14). The date rides the trailer so a
+    // report with no lines still names its day.
+    if (trailer.length !== 9) throw new FileUnparsable(`issuer_settlement: trailer has ${trailer.length} fields`);
     const businessDate = trailer[1] as string;
     if (!BUSINESS_DATE.test(businessDate)) throw new FileUnparsable(`issuer_settlement: bad business date ${businessDate}`);
     if (Number(trailer[2]) !== rows.length) {
       throw new FileTruncated(`issuer_settlement: trailer declares ${trailer[2]} rows, body has ${rows.length}`);
     }
-    let purchases = 0;
-    let refunds = 0;
+    const totals = { purchase: 0, refund: 0, chargeback: 0, representment: 0 };
     let netInterchange = 0;
     const seen = new Set<string>();
     const records: NormalizedRecord[] = [];
@@ -281,10 +283,11 @@ export const issuerParser: SettlementFileParser = {
       // would force a guess about whether cash moved twice; the report is malformed instead.
       if (seen.has(id)) throw new FileUnparsable(`issuer_settlement row ${i}: network_txn_id ${id} repeats`);
       seen.add(id);
-      if (type !== 'purchase' && type !== 'refund') {
+      if (!ISSUER_LINE_TYPES.has(type)) {
         // Network fees and assessments are out of v1's scope (split 15 §2): loud, not ignored.
         throw new FileUnparsable(`issuer_settlement row ${i}: unsupported record_type ${type}`);
       }
+      const kind = type as IssuerLineType;
       if (currency !== 'USD') throw new FileUnparsable(`issuer_settlement row ${i}: currency ${currency}`);
       const amount = cents(amountRaw, 'amount_cents');
       const interchange = cents(interchangeRaw, 'interchange_cents');
@@ -292,30 +295,35 @@ export const issuerParser: SettlementFileParser = {
         throw new FileUnparsable(`issuer_settlement row ${i}: needs 0 <= interchange < amount`);
       }
       if (Number.isNaN(Date.parse(clearedAt))) throw new FileUnparsable(`issuer_settlement row ${i}: bad cleared_at`);
-      if (type === 'purchase') { purchases += amount; netInterchange += interchange; }
-      else { refunds += amount; netInterchange -= interchange; }
+      // Cash direction from the platform's side: a purchase or a representment is paid out to
+      // the network; a refund or a chargeback comes back from it.
+      const outbound = kind === 'purchase' || kind === 'representment';
+      totals[kind] += amount;
+      netInterchange += outbound ? interchange : -interchange;
       records.push({
         seqInFile: i,
         railReference: id,
-        // Cash direction from the platform's side: a purchase is paid out to the network,
-        // a refund comes back from it.
-        direction: type === 'purchase' ? 'outbound' : 'inbound',
+        direction: outbound ? 'outbound' : 'inbound',
         grossAmountCents: amount,
         // The part of the gross the network nets out on the issuer's behalf: interchange.
         feeCents: interchange,
         netAmountCents: (amount - interchange) as Money,
         currency: 'USD',
         effectiveDate: businessDate,
-        recordType: 'settlement',
+        // Split 16 (plan D14): direction alone cannot tell a chargeback from a refund, so the
+        // line's kind is (record_type, direction).
+        recordType: kind === 'chargeback' || kind === 'representment' ? kind : 'settlement',
         // The id lives in rail_reference only. recon_records' raw CHECK runs 0011's digit-run
         // pattern, which a digit-heavy network id would trip.
         raw: { business_date: date, record_type: type, interchange_cents: interchange, cleared_at: clearedAt },
       });
     }
-    const declaredNet = purchases - refunds - netInterchange;
+    const declaredNet =
+      totals.purchase + totals.representment - totals.refund - totals.chargeback - netInterchange;
     if (
-      purchases !== Number(trailer[3]) || refunds !== Number(trailer[4])
-      || netInterchange !== Number(trailer[5]) || declaredNet !== Number(trailer[6])
+      totals.purchase !== Number(trailer[3]) || totals.refund !== Number(trailer[4])
+      || totals.chargeback !== Number(trailer[5]) || totals.representment !== Number(trailer[6])
+      || netInterchange !== Number(trailer[7]) || declaredNet !== Number(trailer[8])
     ) {
       throw new FileTruncated('issuer_settlement: trailer totals disagree with the body');
     }

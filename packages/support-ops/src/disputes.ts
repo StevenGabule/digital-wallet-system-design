@@ -390,7 +390,13 @@ export async function ingestChargeback(
       `SELECT * FROM disputes WHERE network_case_id = $1`,
       [event.networkCaseId],
     );
-    return mapDispute(existing[0] as DisputeRow);
+    const found = existing[0] as DisputeRow;
+    if (found.source !== 'network') {
+      // Split 16: the case id belongs to a cardholder chargeback the platform filed. Never hand
+      // that dispute to the acquiring path.
+      throw new ConflictError('network_case_conflict', 'the case id belongs to another kind of dispute');
+    }
+    return mapDispute(found);
   }
   const dispute = rows[0];
 
@@ -456,8 +462,10 @@ export async function ingestChargebackOutcome(
   tx: Tx,
   event: { providerEventId: string; networkCaseId: string; outcome: 'reversed' | 'upheld' },
 ): Promise<Dispute> {
+  // Split 16: a filed cardholder dispute carries the card processor's case id too, and only
+  // its representment (14's webhook) or the deadline sweeper may resolve it.
   const { rows } = await tx.query<DisputeRow>(
-    `SELECT * FROM disputes WHERE network_case_id = $1 FOR UPDATE`,
+    `SELECT * FROM disputes WHERE network_case_id = $1 AND source = 'network' FOR UPDATE`,
     [event.networkCaseId],
   );
   const dispute = rows[0];

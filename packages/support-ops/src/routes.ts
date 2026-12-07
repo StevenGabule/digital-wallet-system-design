@@ -315,11 +315,13 @@ export function supportRoutes(): FastifyPluginAsync {
       if (body?.outcome !== 'reversed' && body?.outcome !== 'upheld') {
         throw new ValidationError('outcome must be reversed or upheld');
       }
-      const { rows } = await query<{ network_case_id: string | null }>(
-        `SELECT network_case_id FROM disputes WHERE id = $1`,
+      const { rows } = await query<{ network_case_id: string | null; source: string }>(
+        `SELECT network_case_id, source FROM disputes WHERE id = $1`,
         [id],
       );
-      if (rows[0]?.network_case_id == null) {
+      // Split 16: a filed cardholder dispute has a case id too, but the network answers it
+      // through 14's representment webhook, never through this hook.
+      if (rows[0]?.network_case_id == null || rows[0].source !== 'network') {
         throw new AppError({ code: 'not_a_network_dispute', httpStatus: 409, message: 'no network case' });
       }
       const dispute = await inTx((tx) =>
