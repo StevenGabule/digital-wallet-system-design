@@ -17,10 +17,16 @@ const TYPE_MAP: Readonly<Record<string, TxnType>> = {
   refund: 'refund',
   reversal: 'reversal',
   adjustment: 'adjustment',
+  card_purchase: 'card_purchase', // split 14 — a card refund is 02's plain `refund`
 };
 
 /** The system-side counterparty when the other leg(s) are internal accounts. */
-function systemCounterparty(txnType: TxnType): Counterparty {
+function systemCounterparty(txnType: TxnType, note: string | null): Counterparty {
+  // Split 14: the other side of a card purchase is an outside merchant we know only by the
+  // name the network sent, which 14 writes into the header's note.
+  if (txnType === 'card_purchase') {
+    return { kind: 'card', id: 'card', handle: null, displayName: note ?? 'Card purchase' };
+  }
   const kind = txnType === 'topup' || txnType === 'withdrawal' ? 'bank' : 'system';
   return { kind, id: kind, handle: null, displayName: kind === 'bank' ? 'Bank transfer' : 'System' };
 }
@@ -33,7 +39,7 @@ function counterpartyFor(
   const other = e.parties.find(
     (p) => USER_FACING_KINDS.has(p.accountKind) && p.accountId !== self.accountId,
   );
-  if (other?.ownerId == null) return systemCounterparty(txnType);
+  if (other?.ownerId == null) return systemCounterparty(txnType, e.note);
   const display = e.display[other.ownerId];
   return {
     kind: other.accountKind === 'merchant_payout' ? 'merchant' : 'user',

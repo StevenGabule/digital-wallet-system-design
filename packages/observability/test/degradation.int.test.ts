@@ -212,6 +212,7 @@ describe('the degradation ladder (§6.4)', () => {
     const { riskAdminRoutes } = await import('@app/risk');
     const { supportRoutes } = await import('@app/support-ops');
     const { healthzRoutes } = await import('@app/http');
+    const { cardRoutes, SimulatedCardIssuingProcessor } = await import('@app/cards');
 
     const kycDeps = { provider: providerFromConfig(), screener: screenerFromConfig(), clock: systemClock };
     const probe = Fastify({ logger: false });
@@ -240,6 +241,9 @@ describe('the degradation ladder (§6.4)', () => {
     await probe.register(reconRoutes());
     await probe.register(riskAdminRoutes({} as never));
     await probe.register(supportRoutes());
+    await probe.register(
+      cardRoutes({ processor: new SimulatedCardIssuingProcessor(), riskGate: allowAllRiskGate }),
+    );
     await probe.close();
 
     const unclassified = seen.filter(({ method, url }) => {
@@ -247,6 +251,11 @@ describe('the degradation ladder (§6.4)', () => {
       return !classifyRoute(method, url).explicit;
     });
     expect(unclassified, JSON.stringify(unclassified)).toEqual([]);
+    // Split 14: the card surface is nonfinancial; its network webhook is a correction.
+    expect(seen.some((r) => r.url === '/webhooks/card-issuing')).toBe(true);
+    expect(classifyRoute('POST', '/v1/cards').cls).toBe('mutation_nonfinancial');
+    expect(classifyRoute('PUT', '/v1/cards/crd_x/controls').cls).toBe('mutation_nonfinancial');
+    expect(classifyRoute('POST', '/webhooks/card-issuing').cls).toBe('correction');
     // And the default for anything future is fail-closed money_move.
     expect(classifyRoute('POST', '/v1/some-future-route')).toEqual({
       cls: 'money_move',

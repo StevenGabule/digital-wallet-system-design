@@ -8,6 +8,7 @@ import type { HistoryFilters, TxnStatus, TxnType } from './types.ts';
 
 const TYPES: readonly TxnType[] = [
   'transfer', 'topup', 'withdrawal', 'payment', 'refund', 'reversal', 'request_settlement', 'adjustment',
+  'card_purchase',
 ];
 const STATUSES: readonly TxnStatus[] = ['pending', 'completed', 'failed', 'reversed'];
 

@@ -7,7 +7,9 @@ import type { Leg } from './types.ts';
 // ── Risk (§4.6) ───────────────────────────────────────────────────────────────────────────
 
 export interface RiskContext {
-  action: 'p2p_transfer' | 'topup' | 'withdrawal' | 'merchant_payment';
+  // 'card_authorization' — split 14 (plan D4): the principal is the cardholder, the
+  // idempotency key the processor's event id, so a redelivery never double-counts velocity.
+  action: 'p2p_transfer' | 'topup' | 'withdrawal' | 'merchant_payment' | 'card_authorization';
   principal: Principal;
   fromAccountId: string;
   toAccountId: string;

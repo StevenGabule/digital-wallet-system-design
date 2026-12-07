@@ -5,7 +5,7 @@
 import { Money, newId, runWithContext } from '@app/core';
 import { getPool, migrate, query, withTransaction } from '@app/db';
 import { ensureChartOfAccounts, postEntries } from '@app/ledger';
-import { useTestSchema } from '@app/test-support';
+import { asReplicaSession, useTestSchema } from '@app/test-support';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   verifyAllLedgerAuditChains,
@@ -288,19 +288,15 @@ describe('the audit store (§9.4)', () => {
       expect((await verifyLedgerAuditChain(k.chain_key)).ok).toBe(true);
     }
 
-    // Tamper as superuser with the guard trigger disabled — the out-of-band edit the chain
-    // exists to prove.
+    // Tamper as superuser past the guard trigger — the out-of-band edit the chain exists to
+    // prove. Bypassed for this one session only: the table is GLOBAL (asReplicaSession).
     const target = keys[0]!.chain_key;
-    await db.pool.query(`ALTER TABLE audit.ledger_mutations DISABLE TRIGGER ledger_mutations_no_update`);
-    try {
-      await db.pool.query(
-        `UPDATE audit.ledger_mutations SET after_json = jsonb_set(after_json, '{amountCents}', '999999')
-          WHERE id = (SELECT id FROM audit.ledger_mutations WHERE chain_key = $1 ORDER BY chain_seq LIMIT 1)`,
-        [target],
-      );
-    } finally {
-      await db.pool.query(`ALTER TABLE audit.ledger_mutations ENABLE TRIGGER ledger_mutations_no_update`);
-    }
+    await asReplicaSession(
+      db.pool,
+      `UPDATE audit.ledger_mutations SET after_json = jsonb_set(after_json, '{amountCents}', '999999')
+        WHERE id = (SELECT id FROM audit.ledger_mutations WHERE chain_key = $1 ORDER BY chain_seq LIMIT 1)`,
+      [target],
+    );
     const broken = await verifyLedgerAuditChain(target);
     expect(broken.ok).toBe(false);
     expect(broken.brokenAtSeq).toBe(1n);
@@ -353,40 +349,43 @@ describe('the audit store (§9.4)', () => {
     const a = await wallet(100);
     const b = await wallet(0);
     await post(a, b, 1); // establish the chains
-    // Pre-occupy the NEXT seq of every chain this schema owns: the trigger's insert
-    // collides, raises 40001 each attempt, and the posting exhausts its retries.
-    await db.pool.query(`ALTER TABLE audit.ledger_mutations DISABLE TRIGGER ledger_mutations_chain`);
-    await db.pool.query(`ALTER TABLE audit.ledger_mutations DISABLE TRIGGER ledger_mutations_no_update`);
-    const { rows: heads } = await db.pool.query<{ chain_key: string; next: string }>(
-      `SELECT chain_key, (max(chain_seq) + 1)::text AS next FROM audit.ledger_mutations
-        WHERE chain_key LIKE current_schema() || ':%' GROUP BY chain_key`,
-    );
+    // Inside EVERY attempt, after its snapshot is taken, a side session commits a blocker at
+    // the next seq of every chain this schema owns. The COMMIT-time append (0024) reads the
+    // head through the attempt's older snapshot, lands on the blocker's seq and raises 40001,
+    // so the posting exhausts its retries. Only the side session bypasses the chain trigger
+    // (it must, to choose a seq); it stays on for every other suite sharing this GLOBAL table.
+    const occupyNextSeqs = (): Promise<void> =>
+      asReplicaSession(
+        db.pool,
+        `INSERT INTO audit.ledger_mutations (chain_key, chain_seq, txid, correlation_id, actor_kind,
+           actor_id, mutation, subject_kind, subject_id, shard, before_json, after_json, prev_hash, record_hash)
+         SELECT chain_key, max(chain_seq) + 1, 0, 'blocker', 'system', 'system', 'balance_changed',
+                'account', 'blocker', 0, '{}', '{}', repeat('0', 64), repeat('0', 64)
+           FROM audit.ledger_mutations
+          WHERE chain_key LIKE current_schema() || ':%' GROUP BY chain_key`,
+      );
     try {
-      for (const h of heads) {
-        await db.pool.query(
-          `INSERT INTO audit.ledger_mutations (chain_key, chain_seq, txid, correlation_id, actor_kind,
-             actor_id, mutation, subject_kind, subject_id, shard, before_json, after_json, prev_hash, record_hash)
-           VALUES ($1, $2, 0, 'blocker', 'system', 'system', 'balance_changed', 'account', 'blocker', 0,
-                   '{}', '{}', repeat('0', 64), repeat('0', 64))`,
-          [h.chain_key, h.next],
-        );
-      }
       const ref = newId('ref');
+      let attempts = 0;
       await expect(
         withCtx(() =>
           withTransaction(
-            (tx) =>
-              postEntries(tx, {
+            async (tx) => {
+              attempts += 1;
+              await occupyNextSeqs();
+              await postEntries(tx, {
                 refId: ref,
                 legs: [
                   { accountId: a, direction: 'debit', amountCents: cents(2) },
                   { accountId: b, direction: 'credit', amountCents: cents(2) },
                 ],
-              }),
+              });
+            },
             { isolation: 'serializable' },
           ),
         ),
       ).rejects.toMatchObject({ code: 'write_conflict' });
+      expect(attempts).toBeGreaterThan(1); // it was retried, not refused outright
       // Zero ledger rows for that ref: an unauditable ledger write does not happen.
       const { rows } = await query<{ n: string }>(
         `SELECT count(*)::text AS n FROM ledger_entries WHERE ref_id = $1`,
@@ -394,11 +393,13 @@ describe('the audit store (§9.4)', () => {
       );
       expect(Number(rows[0]?.n)).toBe(0);
     } finally {
-      await db.pool.query(
-        `DELETE FROM audit.ledger_mutations WHERE correlation_id = 'blocker'`,
-      ).catch(() => undefined);
-      await db.pool.query(`ALTER TABLE audit.ledger_mutations ENABLE TRIGGER ledger_mutations_chain`);
-      await db.pool.query(`ALTER TABLE audit.ledger_mutations ENABLE TRIGGER ledger_mutations_no_update`);
+      // This schema's blockers only. (The no-delete guard used to swallow this cleanup, so
+      // every run leaked its blockers into the global store.)
+      await asReplicaSession(
+        db.pool,
+        `DELETE FROM audit.ledger_mutations
+          WHERE correlation_id = 'blocker' AND chain_key LIKE current_schema() || ':%'`,
+      );
     }
   }, 60_000);
 });

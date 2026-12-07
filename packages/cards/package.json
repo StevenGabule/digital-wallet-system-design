@@ -1,0 +1,20 @@
+{
+  "name": "@app/cards",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@app/auth": "*",
+    "@app/config": "*",
+    "@app/core": "*",
+    "@app/db": "*",
+    "@app/idempotency": "*",
+    "@app/kyc": "*",
+    "@app/ledger": "*",
+    "@app/outbox": "*",
+    "@app/rails": "*",
+    "fastify": "^5.10.0"
+  }
+}

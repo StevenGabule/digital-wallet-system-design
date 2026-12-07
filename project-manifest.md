@@ -12,6 +12,7 @@
 11-reconciliation
 12-hot-accounts
 13-observability-audit
+14-card-issuing
 END_MANIFEST -->
 
 # Project Manifest — Digital Wallet (backend/API)
@@ -20,15 +21,16 @@ Source: [`requirements.md`](requirements.md) (transcribed from `index.html`) plu
 2026-07-27 brainstorm. **This manifest is binding.** It locks the stack and the cross-split
 contracts; no split spec and no plan re-litigates §2 or §6.
 
-Scope: backend and API only, all 12 functional requirements. No mobile or web client.
+Scope: backend and API only — the 12 v1 functional requirements plus F13 (card issuing, the first
+v2 extension, split 14). No mobile or web client.
 
 ---
 
 ## 1. What is being built
 
 A custodial fiat wallet — a double-entry ledger that never loses a cent, wrapped in transfers
-that feel instant. Thirteen splits, one dependency graph, one non-negotiable: **correctness on
-the ledger is never traded for anything.**
+that feel instant. Thirteen v1 splits plus one v2 extension (14, card issuing), one dependency
+graph, one non-negotiable: **correctness on the ledger is never traded for anything.**
 
 ---
 
@@ -86,6 +88,7 @@ moved out of scope. Where §3 and §9 differ, §9 wins.
 | 11 | `reconciliation` | Nightly settlement-file ingest matched against `pending_settlement`, breaks → finance-ops queue, **re-runnable against the same file twice**, plus the nightly resum-vs-materialized drift alarm. | M7, N1 |
 | 12 | `hot-accounts` | SQS FIFO per-account write serialization for known hot accounts. Transactional Redis balance-cache invalidation. | M8, N10 |
 | 13 | `observability-audit` | Correlation-ID propagation across every hop, end-to-end saga tracing, immutable audit store independent of the ledger table, degradation ladder, alarms. Audits splits 01–12 against their claimed requirements. | N8, N5 |
+| 14 | `card-issuing` *(v2)* | Debit cards (virtual and physical) on the wallet balance through an issuer processor: issuing and lifecycle, spending controls, **real-time authorization as 02's hold under the same sorted-lock `SERIALIZABLE` path**, increments, reversals, expiry, clearings that always post (shortfall to `suspense`), refunds, the `card_settlement` singleton. Added 2026-12-06 by promoting part of X3. | F13 |
 
 ---
 
@@ -105,6 +108,8 @@ moved out of scope. Where §3 and §9 differ, §9 wins.
                         04 + 05 + 07 ───────────────┴─▶ 11-reconciliation
 
 01–12 ─▶ 13-observability-audit
+
+01 + 02 + 03 + 04 + 06 + 10 + 13 ─▶ 14-card-issuing ─▶ 09 (events)   (v2)
 ```
 
 Dependency types, per split:
@@ -117,6 +122,7 @@ Dependency types, per split:
 - **10 → 02, 05, 07**: API — chargebacks arrive through 05's card webhook, refunds reverse 07's payments, both post through 02.
 - **11 → 02, 04, 05, 07**: API + **data** — consumes the settlement files 04's simulators generate against the `pending_settlement` entries 05 and 07 create.
 - **13 → 01–12**: patterns. Cross-cutting; deliberately last so it audits what was actually built rather than speculating.
+- **14 → 01, 02, 03, 04, 06, 10, 13** (v2): **API** — 02's holds and postings, 03's gate inside the deciding transaction, 06's gate with a new `action`; **pattern** — 04's webhook signature, `panGuard` and no-PAN walk, 10's freeze rule, 13's route classes, read-only row and coverage map. 09 consumes its events (schema: one `card_purchase` transaction type).
 
 **06's contract must be settled before 02 is planned.** 02's write path calls a risk gate; it
 ships against an inline allow-all `RiskGate` that 06 replaces. Defining the interface in 02
@@ -137,6 +143,8 @@ and implementing it in 06 keeps 02 buildable without a stub service.
 6. **`07-merchant-payments`** — needs 05's payout path.
 7. **Parallel:** `10-disputes-support-ops`, `11-reconciliation` — both need 05 and 07.
 8. **`13-observability-audit`** — last.
+9. **`14-card-issuing`** (v2) — after 13, so the audit it extends (coverage map, route classes,
+   by-construction allow-list) already exists to hold it to account.
 
 Group A is the critical path and 02 is the largest split in the project. If anything gets cut
 for time, it is never 02 and never 11 — those two are the pair that proves N1.
@@ -173,7 +181,9 @@ These bind every split. A plan that violates one is wrong, not creative.
   promotion, RPO/RTO targets. Deployment topology, not application code. Revisit as IaC later.
 - **ML fraud scoring** (X6) — `index.html` itself defers it. 06 ships rules; the async scorer's
   interface leaves room for a model without pretending to have one.
-- **Card issuing, cross-border/FX, lending/BNPL** (X2, X3, X4) — explicitly out of scope.
+- **Cross-border/FX, lending/BNPL** (X2, X4) — explicitly out of scope. **Card issuing** moved
+  in as F13 (split 14, v2) for debit cards on the wallet balance; the rest of X3 (wallet tokens,
+  3-D Secure, ATM cash, issuer-filed chargebacks, network settlement and interchange) stays out.
 - **Mobile / web client** (X8) — QR is a payload contract; there is no scanner here.
 - **A PCI cardholder data environment** — by construction there is nothing to build. That is
   the point of M6.
@@ -202,6 +212,8 @@ These bind every split. A plan that violates one is wrong, not creative.
 /deep-plan @11-reconciliation/spec.md
 
 /deep-plan @13-observability-audit/spec.md
+
+/deep-plan @14-card-issuing/spec.md           # v2
 ```
 
 ---

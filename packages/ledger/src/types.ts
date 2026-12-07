@@ -20,7 +20,9 @@ export type AccountKind =
   | 'payout_clearing'
   | 'merchant_payout'
   | 'fee_revenue'
-  | 'suspense';
+  | 'suspense'
+  // Split 14 (plan D3): what the platform owes the card network for posted card spend.
+  | 'card_settlement';
 
 /** The kinds the database refuses to let go negative (`chk_accounts_no_overdraft`). */
 export const CUSTOMER_FACING_KINDS = ['user_wallet', 'merchant_payout'] as const;
@@ -35,6 +37,7 @@ export const SINGLETON_KINDS = [
   'payout_clearing',
   'fee_revenue',
   'suspense',
+  'card_settlement',
 ] as const;
 
 /**

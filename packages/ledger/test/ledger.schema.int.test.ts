@@ -295,13 +295,15 @@ describe('§9.1 ledger schema', () => {
       ).rejects.toMatchObject({ code: CHECK_VIOLATION });
     });
 
-    it('seeds exactly the four USD internal singletons', async () => {
+    it('seeds exactly the five USD internal singletons', async () => {
       // `ORDER BY kind` would sort by ENUM DECLARATION order, not alphabetically — the same
       // trap as `direction` above. Cast so the ordering is the obvious one.
+      // Split 14 (its plan D3) added the fifth: card_settlement, owed to the card network.
       const { rows } = await db.pool.query<{ id: string; kind: string }>(
         `SELECT id, kind::text FROM accounts WHERE owner_id IS NULL ORDER BY kind::text`,
       );
       expect(rows).toEqual([
+        { id: 'acc_card_settlement_usd', kind: 'card_settlement' },
         { id: 'acc_fee_revenue_usd', kind: 'fee_revenue' },
         { id: 'acc_funding_clearing_usd', kind: 'funding_clearing' },
         { id: 'acc_payout_clearing_usd', kind: 'payout_clearing' },

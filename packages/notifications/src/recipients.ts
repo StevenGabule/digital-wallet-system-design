@@ -38,6 +38,23 @@ function cents(payload: Record<string, unknown>, field: string, eventType: strin
   return v;
 }
 
+/** Split 14 §6.3's codes in the cardholder's words; anything unlisted gets the generic line. */
+const DECLINE_TEXT: Readonly<Record<string, string>> = {
+  insufficient_funds: 'Not enough money in your wallet.',
+  card_frozen: 'This card is frozen. Unfreeze it in the app to use it.',
+  card_inactive: 'Activate this card in the app before using it.',
+  card_canceled: 'This card is canceled.',
+  card_expired: 'This card has expired.',
+  exceeds_transaction_limit: 'Over this card\'s per-purchase limit.',
+  exceeds_daily_limit: 'Over this card\'s daily limit.',
+  merchant_category_blocked: 'This kind of merchant is blocked on this card.',
+  currency_not_supported: 'This card only pays in US dollars.',
+};
+
+function declineText(reason: string): string {
+  return DECLINE_TEXT[reason] ?? 'The purchase could not be approved.';
+}
+
 export function recipientsFor(e: ConsumedEvent): readonly Recipient[] {
   const p = e.payload;
   switch (e.type) {
@@ -237,6 +254,42 @@ export function recipientsFor(e: ConsumedEvent): readonly Recipient[] {
           title: `Your ${str(p, 'period', e.type)} statement is ready`,
           body: 'Download it from the statements screen.',
           data: { statementId: str(p, 'statementId', e.type), period: str(p, 'period', e.type) },
+        },
+      ];
+    }
+
+    // Split 14 (plan D9): card decisions and card refunds. The merchant name went through the
+    // card webhook's Luhn scan before it was stored; the data map carries ids and cents only.
+    case 'card.authorization.approved':
+    case 'card.authorization.declined': {
+      const amount = cents(p, 'amountCents', e.type);
+      const merchant = str(p, 'merchantName', e.type);
+      const approved = e.type === 'card.authorization.approved';
+      return [
+        {
+          userId: str(p, 'userId', e.type),
+          kind: approved ? 'card_authorized' : 'card_declined',
+          urgency: 'normal',
+          title: approved ? `${fmtUsd(amount)} at ${merchant}` : `Card declined: ${fmtUsd(amount)} at ${merchant}`,
+          body: approved ? 'Card purchase pending' : declineText(str(p, 'reason', e.type)),
+          data: {
+            authorizationId: str(p, 'authorizationId', e.type),
+            cardId: str(p, 'cardId', e.type),
+            amountCents: String(amount),
+          },
+        },
+      ];
+    }
+    case 'card.refund.posted': {
+      const amount = cents(p, 'amountCents', e.type);
+      return [
+        {
+          userId: str(p, 'userId', e.type),
+          kind: 'refund_received',
+          urgency: 'normal',
+          title: `You were refunded ${fmtUsd(amount)}`,
+          body: `Card refund from ${str(p, 'merchantName', e.type)}`,
+          data: { txnId: str(p, 'txnId', e.type), cardId: str(p, 'cardId', e.type), amountCents: String(amount) },
         },
       ];
     }

@@ -33,6 +33,10 @@ export const INDEXED_TYPES: readonly string[] = [
   'merchant.payment.captured',
   'merchant.refund.created',
   'reversal.posted', // 10's future emission — the rule is ready
+  // Split 14 (plan D9): each carries the txnId of a POSTED card movement. Authorizations are
+  // not indexed — a pending card purchase is the cards API's view, not a history row.
+  'card.purchase.captured',
+  'card.refund.posted',
 ];
 
 /** The notified event types (plan D3). */
@@ -47,6 +51,8 @@ export const NOTIFIED_TYPES: readonly string[] = [
   'risk.account_frozen',
   'dispute.opened', 'dispute.resolved', 'reversal.posted',
   'statement.ready',
+  // Split 14 (plan D9): the cardholder hears about every decision and every refund.
+  'card.authorization.approved', 'card.authorization.declined', 'card.refund.posted',
 ];
 
 async function queueArn(queueUrl: string): Promise<string> {
