@@ -2,7 +2,7 @@
  * Split 16 §6.5 — the merchant's representment on 14's webhook: 14's clearing debit, the
  * dispute's resolution by amount, and every row of §6.5's table.
  */
-import { sweepDisputeDeadlines } from '@app/support-ops';
+import { getCorrectionHistory, sweepDisputeDeadlines } from '@app/support-ops';
 import { useTestSchema } from '@app/test-support';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { requestChargeback, sweepChargebacks } from '../src/chargebacks.ts';
@@ -34,6 +34,7 @@ interface Filed {
   chargebackId: string;
   caseId: string;
   captureNetworkId: string;
+  captureRefId: string;
 }
 
 async function filed(balance: number, amount: number, chargeCents?: number): Promise<Filed> {
@@ -57,6 +58,7 @@ async function filed(balance: number, amount: number, chargeCents?: number): Pro
     chargebackId: cb.id,
     caseId: cb.networkCaseId as string,
     captureNetworkId: p.networkTxnId,
+    captureRefId: p.refId,
   };
 }
 
@@ -128,6 +130,23 @@ describe('§6.5 the representment posting', () => {
       expect.objectContaining({ amountCents: 1_500, exceedsChargeback: true }),
     ]);
     expect(await disputeRow(db, f.disputeId)).toMatchObject({ resolution: 'network_reversed' });
+  });
+});
+
+describe("M9's correction timeline (review P4)", () => {
+  it('a charged-back purchase lists its chargeback, then its representment, with the dispute', async () => {
+    const f = await filed(10_000, 2_000);
+    const r = receipt(await deliver(await represent(f, 500)));
+    const history = await withCtx(() => getCorrectionHistory(f.captureRefId));
+    expect(history.map((h) => ({ shape: h.shape, amountCents: h.amountCents, reasonCode: h.reasonCode, disputeId: h.disputeId })))
+      .toEqual([
+        { shape: 'chargeback', amountCents: 2_000, reasonCode: 'fraud', disputeId: f.disputeId },
+        { shape: 'representment', amountCents: 500, reasonCode: 'fraud', disputeId: f.disputeId },
+      ]);
+    const { rows } = await db.pool.query<{ ref_id: string }>(`SELECT ref_id FROM card_transactions WHERE id = $1`, [
+      r.cardTransactionId,
+    ]);
+    expect(history[1]?.reversalRefId).toBe(rows[0]?.ref_id);
   });
 });
 
