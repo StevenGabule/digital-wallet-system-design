@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Start here — Digital Wallet guide</title>
+<link rel="stylesheet" href="assets/guide.css">
+</head>
+<body>
+<header class="site">
+  <a class="brand" href="index.html">Digital Wallet guide</a>
+  <nav>
+    <a href="index.html">Start here</a>
+    <a href="docker.html">Docker</a>
+    <a href="setup.html">Setup &amp; config</a>
+    <a href="api.html">API basics</a>
+    <a href="routes-wallet.html">Wallet routes</a>
+    <a href="routes-operations.html">Cards &amp; ops routes</a>
+    <a href="testing.html">Testing</a>
+    <a href="packages.html">Packages</a>
+    <a href="digital-wallet-overview.pdf">Overview (PDF)</a>
+  </nav>
+</header>
+
+<div class="layout">
+  <aside class="toc">
+    <h2>On this page</h2>
+    <ol>
+      <li><a href="#what-it-is">What this project is</a></li>
+      <li><a href="#quick-path">The quick path</a></li>
+      <li><a href="#guide-map">The guide</a></li>
+      <li><a href="#repo-layout">How the repository is organized</a></li>
+      <li><a href="#when-stuck">When something goes wrong</a></li>
+      <li><a href="#other-docs">Other documents</a></li>
+    </ol>
+  </aside>
+
+  <main>
+    <h1>Start here</h1>
+    <p class="lede">This guide explains how to run, configure, call and test the Digital Wallet backend.
+      It is written for someone new to Docker and to this kind of monorepo: every step can be copied
+      and pasted, and each one says what it does and why.</p>
+
+    <section id="what-it-is">
+      <h2>What this project is</h2>
+      <p>A custodial fiat wallet of the Venmo or Cash App kind, built backend-first: a double-entry
+        ledger that never loses a cent, wrapped in an API that makes transfers feel instant. The
+        system answers one question, continuously and provably: <em>whose money is this, right
+        now?</em></p>
+      <ul>
+        <li><strong>Backend and API only.</strong> There is no mobile or web client; you call the
+          API with <code>curl</code> or a tool such as Postman.</li>
+        <li><strong>Real infrastructure, no mocks.</strong> Postgres, LocalStack (a local stand-in
+          for AWS), Redis and OpenSearch run in Docker containers on your machine. The tests run
+          against them too.</li>
+        <li><strong>TypeScript with no build step.</strong> Node runs the <code>.ts</code> files
+          directly, so there is no compile output to manage.</li>
+        <li><strong>Built in 16 parts called splits.</strong> Each split has its own folder with a
+          spec and a plan. 44 requirements are each proven by a named passing test, and the full
+          suite has 1481 tests in 159 files.</li>
+      </ul>
+      <p>For the full description of the application, read the
+        <a href="digital-wallet-overview.pdf">Overview (PDF)</a>.</p>
+    </section>
+
+    <section id="quick-path">
+      <h2>The quick path</h2>
+      <p>These eight steps take you from nothing to a running API. Each one links to the page that
+        explains it in detail. Run every command from the repository's root folder.</p>
+      <ol class="steps">
+        <li>
+          <h3>Install Node and Docker Desktop</h3>
+          <p>You need Node 24.12 or newer and Docker Desktop with about 4 GB of memory available.
+            <a href="setup.html">Setup &amp; config</a> covers Node; <a href="docker.html">Docker</a>
+            covers installing and checking Docker Desktop. Check both:</p>
+          <pre><code>node -v
+docker version</code></pre>
+        </li>
+        <li>
+          <h3>Install the project's dependencies</h3>
+          <pre><code>npm install</code></pre>
+          <p>This installs every package in <code>packages/</code> and <code>services/</code> at
+            once, because the repository is an npm workspace.</p>
+        </li>
+        <li>
+          <h3>Start the infrastructure</h3>
+          <pre><code>npm run infra:up</code></pre>
+          <p>This creates <code>.env</code> from <code>.env.example</code> if you do not have one
+            yet, starts four containers (Postgres, LocalStack, Redis and OpenSearch) and waits until
+            each reports healthy. They use deliberately unusual ports (55433, 54567, 56380 and 59201)
+            so they do not collide with anything already on your machine.</p>
+        </li>
+        <li>
+          <h3>Create the database schema</h3>
+          <pre><code>npm run db:migrate</code></pre>
+          <p>This applies the 34 SQL files in <code>infra/migrations/</code> in order. Each file's
+            checksum is recorded, so an edited migration is caught.</p>
+        </li>
+        <li>
+          <h3>Create the AWS resources in LocalStack</h3>
+          <pre><code>npm run infra:bootstrap</code></pre>
+          <p>This creates the idempotency table in DynamoDB, the event bus, the KMS key and bucket
+            for KYC documents, the settlement-files bucket and the two FIFO queues used by hot
+            accounts. The services create their other queues and event rules themselves when they
+            start.</p>
+        </li>
+        <li>
+          <h3>Run the full check</h3>
+          <pre><code>npm run verify</code></pre>
+          <p>This runs typecheck, lint, a smoke test, the whole test suite and the coverage audit.
+            It takes a few minutes. Success looks like this at the end:</p>
+          <pre class="output"><code> Test Files  159 passed (159)
+      Tests  1481 passed (1481)
+...
+&gt; coverage:audit
+{"level":30, ... "ok":true,"gaps":0,"requirements":44,"msg":"coverage audit passed"}</code></pre>
+          <p>If it fails, see <a href="testing.html">Testing</a>, which explains each stage and the
+            common failures.</p>
+        </li>
+        <li>
+          <h3>Start the API</h3>
+          <pre><code>npm run start:api</code></pre>
+          <p>The API listens on port 3000 by default (the <code>PORT</code> setting in
+            <code>.env</code>). Leave this terminal open; the service logs one JSON line per event.
+            Press <kbd>Ctrl</kbd>+<kbd>C</kbd> to stop it.</p>
+        </li>
+        <li>
+          <h3>Check that it answers</h3>
+          <p>In a second terminal:</p>
+          <pre><code>curl -i http://127.0.0.1:3000/healthz</code></pre>
+          <pre class="output"><code>HTTP/1.1 200 OK
+...
+{"status":"ok"}</code></pre>
+          <p>A <span class="status">503</span> with <code>{"status":"degraded"}</code> means the API
+            could not reach Postgres within one second: check that the containers are up
+            (step 3).</p>
+          <p class="src">Source: <code>packages/http/src/healthz.ts</code>, <code>services/api/src/main.ts</code></p>
+        </li>
+        <li>
+          <h3>Call a real route</h3>
+          <p>Every other route needs a signed token, and most writes need an
+            <code>Idempotency-Key</code> header. <a href="api.html">API basics</a> shows how to mint
+            a development token and walks through an authenticated call.</p>
+        </li>
+      </ol>
+      <p class="src">Source: <code>package.json</code>, <code>README.md</code>, <code>BUILD-GUIDE.md</code></p>
+    </section>
+
+    <section id="guide-map">
+      <h2>The guide</h2>
+      <div class="cards">
+        <a class="card" href="docker.html"><h3>Docker, step by step</h3><p>What Docker is, installing Docker Desktop, the four containers, starting, checking, resetting and fixing them.</p></a>
+        <a class="card" href="setup.html"><h3>Setup &amp; configuration</h3><p>The first-run sequence, every <code>.env</code> setting, migrations, bootstrap and how to run each service.</p></a>
+        <a class="card" href="api.html"><h3>API basics</h3><p>Services and ports, tokens and scopes, idempotency, errors, and a worked curl session.</p></a>
+        <a class="card" href="routes-wallet.html"><h3>Wallet routes</h3><p>Every customer-facing route with its payload: KYC, funding, transfers, payments, requests, history.</p></a>
+        <a class="card" href="routes-operations.html"><h3>Cards &amp; ops routes</h3><p>Cards, card webhooks, disputes, chargebacks, reversals, reconciliation, operations and risk administration.</p></a>
+        <a class="card" href="testing.html"><h3>Testing, step by step</h3><p>How the tests work, how to run them, how to write a new one, and the coverage audit.</p></a>
+        <a class="card" href="packages.html"><h3>Packages and services</h3><p>What each of the 24 packages and 13 services does and how it is implemented.</p></a>
+        <a class="card" href="digital-wallet-overview.pdf"><h3>Overview (PDF)</h3><p>The full description of the application: scope, architecture, flows, guarantees and the 16 splits.</p></a>
+      </div>
+    </section>
+
+    <section id="repo-layout">
+      <h2>How the repository is organized</h2>
+      <table>
+        <thead><tr><th>Path</th><th>What is there</th></tr></thead>
+        <tbody>
+          <tr><td><code>packages/</code></td><td>24 libraries, each imported as <code>@app/&lt;name&gt;</code>. The business logic lives here: the ledger, money movement, cards, disputes, reconciliation and so on. See <a href="packages.html">Packages</a>.</td></tr>
+          <tr><td><code>services/</code></td><td>13 runnable programs. Each <code>src/main.ts</code> wires packages into an HTTP server or a background worker.</td></tr>
+          <tr><td><code>infra/</code></td><td><code>compose.yaml</code> (the Docker containers), <code>migrations/</code> (the SQL schema), <code>migrate.ts</code>, <code>bootstrap.ts</code> (LocalStack resources) and <code>coverage/</code> (the requirement-to-test map and its audit).</td></tr>
+          <tr><td><code>test/</code></td><td>Shared test setup and a repository-level test.</td></tr>
+          <tr><td><code>01-foundation/</code> … <code>16-card-chargebacks/</code></td><td>One folder per split: its spec, its plan (numbered decisions with reasons) and its reviews, including the Definition-of-Done audit.</td></tr>
+          <tr><td><code>docs/guide/</code></td><td>This guide. After editing <code>overview.html</code>, run <code>bash docs/guide/build-pdf.sh</code> to rebuild the PDF.</td></tr>
+          <tr><td><code>.env.example</code></td><td>The template for your local <code>.env</code>. The values are for local development only.</td></tr>
+          <tr><td><code>package.json</code></td><td>The workspace definition and every <code>npm run</code> command.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="when-stuck">
+      <h2>When something goes wrong</h2>
+      <table>
+        <thead><tr><th>Symptom</th><th>Where to look</th></tr></thead>
+        <tbody>
+          <tr><td><code>Cannot connect to the Docker daemon</code></td><td>Docker Desktop is not running. <a href="docker.html">Docker</a>, troubleshooting.</td></tr>
+          <tr><td><code>port is already allocated</code></td><td>Another program uses one of the four ports. <a href="docker.html">Docker</a>, troubleshooting.</td></tr>
+          <tr><td>A container keeps restarting, or OpenSearch exits</td><td>Usually not enough memory for Docker Desktop. <a href="docker.html">Docker</a>, troubleshooting.</td></tr>
+          <tr><td><code>/healthz</code> returns 503</td><td>The API could not reach Postgres within one second: the container is down, or the connection pool is saturated. <a href="docker.html">Docker</a>.</td></tr>
+          <tr><td>A route answers 401 or 403</td><td>The token is missing, expired or lacks a scope. <a href="api.html">API basics</a>.</td></tr>
+          <tr><td>Tests fail with <code>57014</code> (statement timeout) or deadlocks</td><td>The database is overloaded, often by two test runs at once. <a href="testing.html">Testing</a>, troubleshooting.</td></tr>
+          <tr><td>A queue, table or bucket does not exist</td><td>The compose file does not turn on LocalStack persistence, so a restarted LocalStack can come back empty. Run <code>npm run infra:bootstrap</code> again; it is safe to repeat.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="other-docs">
+      <h2>Other documents</h2>
+      <table>
+        <thead><tr><th>Document</th><th>Use it for</th></tr></thead>
+        <tbody>
+          <tr><td><code>README.md</code></td><td>The one-page summary and the state of the project.</td></tr>
+          <tr><td><code>BUILD-GUIDE.md</code></td><td>The build order of the splits, the command reference and troubleshooting notes written from real failures.</td></tr>
+          <tr><td><code>requirements.md</code></td><td>What is being built: requirements F1–F15, N1–N10 and M1–M9, and the X1–X10 exclusions with reasons.</td></tr>
+          <tr><td><code>project-manifest.md</code></td><td>The locked technology stack, the ten non-negotiables and the dependency graph. Binding on every split.</td></tr>
+          <tr><td><code>index.html</code> (repository root)</td><td>The original system-design page from the planning stage.</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+</div>
+
+<footer class="site">Digital Wallet guide · generated from the code on <code>main</code> · <a href="index.html">Back to the start</a></footer>
+<script src="assets/guide.js"></script>
+</body>
+</html>

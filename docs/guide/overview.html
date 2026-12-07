@@ -1,0 +1,714 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Application Overview — Digital Wallet guide</title>
+<link rel="stylesheet" href="assets/guide.css">
+</head>
+<body>
+<header class="site">
+  <a class="brand" href="index.html">Digital Wallet guide</a>
+  <nav>
+    <a href="index.html">Start here</a>
+    <a href="docker.html">Docker</a>
+    <a href="setup.html">Setup &amp; config</a>
+    <a href="api.html">API basics</a>
+    <a href="routes-wallet.html">Wallet routes</a>
+    <a href="routes-operations.html">Cards &amp; ops routes</a>
+    <a href="testing.html">Testing</a>
+    <a href="packages.html">Packages</a>
+    <a href="digital-wallet-overview.pdf">Overview (PDF)</a>
+  </nav>
+</header>
+
+<div class="layout">
+  <aside class="toc">
+    <h2>On this page</h2>
+    <ol>
+      <li><a href="#purpose">Purpose and scope</a></li>
+      <li><a href="#actors">Actors and principals</a></li>
+      <li><a href="#requirements">Requirements summary</a></li>
+      <li><a href="#architecture">Architecture</a></li>
+      <li><a href="#ledger">The ledger model</a></li>
+      <li><a href="#correctness">Correctness guarantees</a></li>
+      <li><a href="#flows">Key flows</a></li>
+      <li><a href="#risk">Risk, fraud and compliance</a></li>
+      <li><a href="#security">Security and privacy</a></li>
+      <li><a href="#operations">Operations</a></li>
+      <li><a href="#splits">The 16 splits</a></li>
+      <li><a href="#testing">Testing and done</a></li>
+      <li><a href="#stack">Technology stack</a></li>
+      <li><a href="#glossary">Glossary</a></li>
+    </ol>
+  </aside>
+
+  <main>
+    <h1>Digital Wallet — Application Overview</h1>
+    <p class="lede">A custodial fiat wallet built on a double-entry ledger</p>
+    <p><strong>December 2026</strong> · Code at commit <code>595ff41</code></p>
+    <p>This document describes the whole application: what it does, how it is built and why. It is written for the owner of the repository and for anyone who needs to understand the system before changing it. Every statement was checked against the repository at the commit above, and a <em>Sources</em> line under each section heading says where it comes from. Money is always a whole number of US cents, so <code>500000</code> means $5,000.00. Identifiers carry a type prefix, such as <code>usr_</code> for a user or <code>agt_</code> for a staff agent. Terms are explained where they first appear and again in the glossary.</p>
+    <p>Hands-on pages: <a href="docker.html">Docker</a>, <a href="setup.html">Setup &amp; config</a>, <a href="api.html">API basics</a>, <a href="routes-wallet.html">Wallet routes</a>, <a href="routes-operations.html">Cards &amp; ops routes</a>, <a href="testing.html">Testing</a> and <a href="packages.html">Packages</a>.</p>
+
+    <section id="contents">
+      <h2 class="keep">Contents</h2>
+      <ol>
+        <li><a href="#purpose">Purpose and scope</a></li>
+        <li><a href="#actors">Actors and principals</a></li>
+        <li><a href="#requirements">Requirements summary</a></li>
+        <li><a href="#architecture">Architecture</a></li>
+        <li><a href="#ledger">The ledger model</a></li>
+        <li><a href="#correctness">Correctness guarantees</a></li>
+        <li><a href="#flows">Key flows</a>
+          <ul>
+            <li><a href="#flow-signup">7.1 Sign-up and KYC</a></li>
+            <li><a href="#flow-topup">7.2 Funding sources and top-up</a></li>
+            <li><a href="#flow-p2p">7.3 Person-to-person transfer</a></li>
+            <li><a href="#flow-cashout">7.4 Cash-out and payouts</a></li>
+            <li><a href="#flow-merchant">7.5 Merchant payment and refund</a></li>
+            <li><a href="#flow-requests">7.6 Requests and bill splits</a></li>
+            <li><a href="#flow-cards">7.7 Card authorization, clearing and settlement</a></li>
+            <li><a href="#flow-disputes">7.8 Disputes and chargebacks</a></li>
+            <li><a href="#flow-recon">7.9 Reconciliation</a></li>
+          </ul>
+        </li>
+        <li><a href="#risk">Risk, fraud and compliance</a></li>
+        <li><a href="#security">Security and privacy</a></li>
+        <li><a href="#operations">Operations</a></li>
+        <li><a href="#splits">The 16 splits</a></li>
+        <li><a href="#testing">Testing and the definition of done</a></li>
+        <li><a href="#stack">Technology stack and why</a></li>
+        <li><a href="#glossary">Glossary</a></li>
+      </ol>
+    </section>
+
+    <!-- 1 ================================================================== -->
+    <section id="purpose">
+      <h2>1. Purpose and scope</h2>
+      <p class="src">Sources: <code>requirements.md</code> §1, §4 and §10; <code>README.md</code>; <code>project-manifest.md</code> §1 and §4.</p>
+
+      <h3>1.1 What the system is</h3>
+      <p>The application is the backend of a <strong>custodial</strong> digital wallet in US dollars: the platform holds the customers' money, and a balance is an account in the platform's own ledger, not a bank account in the customer's name. The system answers one question, continuously and provably: <strong>whose money is this, right now?</strong> Every movement of money is written to a <strong>double-entry ledger</strong> as debits and credits that sum to zero, so money is never created or destroyed by accident.</p>
+      <p>Customers pass identity checks (KYC, “know your customer”), link a bank account or card, top up and cash out, send money by handle, phone or QR code, pay merchants, request money and split bills, read history and statements, get notifications, spend with a debit card (v2) and raise disputes. Staff handle disputes, corrections, freezes, reconciliation and operations.</p>
+
+      <h3>1.2 State and scale</h3>
+      <p>All 16 <strong>splits</strong>, the numbered units of the build (section 11), are closed: 13 for v1 and three v2 card splits. All 44 requirements are discharged with no gaps; 1481 tests pass across 159 files; there are 34 SQL migrations; 13 services run on 24 packages.</p>
+      <p>The design targets 60M registered and 4M daily active users, about 140 reads per second (600 at peak), and 400 money movements per second sustained with bursts of 800: about 7.3B transactions and 14.6B ledger rows over five years. The ledger is partitioned by month and every account has a shard key; v1 runs one writer. “Correctness is never traded for throughput. If the two conflict, throughput loses.”</p>
+
+      <h3>1.3 Out of scope</h3>
+      <p>Ten exclusions are declared in the coverage map, with no tests claimed.</p>
+      <ul>
+        <li><strong>X1</strong> Cryptocurrency custody: a fiat-only wallet.</li>
+        <li><strong>X2</strong> Lending, credit lines, buy now pay later: a separate product on top of the ledger.</li>
+        <li><strong>X3</strong> Card features beyond F13–F15 (wallet tokens, 3-D Secure, ATM cash, pre-arbitration and arbitration, network fees and assessments): a later extension.</li>
+        <li><strong>X4</strong> Cross-border transfers and foreign exchange: USD only.</li>
+        <li><strong>X5</strong> Point-of-sale hardware, inventory software: the system is the rail, not the register.</li>
+        <li><strong>X6</strong> Machine-learning fraud scoring: rules first; earn the training data.</li>
+        <li><strong>X7</strong> Multi-region disaster recovery: deployment topology, not code.</li>
+        <li><strong>X8</strong> Mobile or web client: the repository is backend and API only.</li>
+        <li><strong>X9</strong> Cost model: none in the source design, and none invented.</li>
+        <li><strong>X10</strong> AML (anti-money-laundering) case management and SAR (suspicious activity report) filing: deferred until an actual regulator conversation; split 03 keeps the evidence.</li>
+      </ul>
+    </section>
+
+    <!-- 2 ================================================================== -->
+    <section id="actors">
+      <h2>2. Actors and principals</h2>
+      <p class="src">Sources: <code>requirements.md</code> §1, §5 and §8; <code>packages/auth/src/jwt.ts</code> and <code>scopes.ts</code>; the route modules in <code>packages/*/src</code>.</p>
+      <p>An <strong>actor</strong> is anyone or anything that uses the system. A <strong>principal</strong> is the identity the system sees on a request: the subject of the bearer token plus the <strong>scopes</strong> (named permissions) it grants.</p>
+
+      <h3>2.1 Actors</h3>
+      <ul>
+        <li><strong>Customer</strong> (<code>usr_…</code>): registers, passes KYC, links funding sources, moves and requests money, holds cards and raises disputes. Scopes: <code>wallet:read</code>, <code>wallet:write</code>, <code>funding_sources:read</code>, <code>funding_sources:write</code>.</li>
+        <li><strong>Merchant</strong> (<code>mer_…</code>): passes business checks (KYB), takes QR and online payments, refunds, and receives payouts. Its routes need <code>merchant:write</code>.</li>
+        <li><strong>Support agent</strong> (<code>agt_…</code>): works disputes, reversals, freezes, suspense and card chargebacks under <code>/support</code>, with <code>support:dispute:read</code>, <code>support:dispute:write</code>, <code>support:freeze:write</code>, <code>support:reversal:request</code>, <code>support:reversal:approve</code> and <code>support:audit:read</code>.</li>
+        <li><strong>KYC reviewer</strong>: <code>kyc:read</code>, <code>kyc:review</code> and <code>kyc:admin</code> for lookups, review decisions, and suspending, reinstating and reopening identities.</li>
+        <li><strong>Finance operations</strong> (<code>agt_…</code>): <code>recon:read</code> and <code>recon:write</code> for reconciliation runs, breaks and drift checks.</li>
+        <li><strong>Operator</strong>: <code>support:read</code> and <code>support:write</code> for the <code>/ops</code> routes and hot-account administration.</li>
+        <li><strong>Risk administrator</strong>: <code>risk:read</code> and <code>risk:write</code>, for routes that are not mounted at this commit (section 8.2).</li>
+        <li><strong>External providers</strong>: the bank (ACH) rail, the card network, the card-issuing processor, the KYC provider and the sanctions screener. The first three call back through signed webhooks. In this repository each one is a simulator or a logging stand-in that runs on a controllable clock.</li>
+        <li><strong>Background workers</strong>: sagas, sweepers, event consumers and reconciliation, on timers (section 4.3).</li>
+      </ul>
+
+      <h3>2.2 Tokens and guards</h3>
+      <ul>
+        <li>Requests carry <code>Authorization: Bearer &lt;token&gt;</code>: a JSON Web Token (JWT) signed with HMAC-SHA-256 (HS256) through <code>node:crypto</code>. The verifier ignores the token's own <code>alg</code> header. It checks <code>iss</code> and <code>exp</code> (with a configured clock skew), and reads <code>sub</code>, the principal id, and <code>scope</code>, a space-separated list.</li>
+        <li>There is <strong>no login or session endpoint</strong>; the application only verifies tokens. The one issuer, <code>signToken</code>, lives in the test-support package. It defaults to a one-hour lifetime and allows at most one day.</li>
+        <li>A guard that lists several scopes requires all of them. A request without a valid token gets <code>401</code>; a token without a required scope gets <code>403 forbidden_scope</code>. Agent and finance-operations guards also require an <code>agt_</code> principal.</li>
+        <li><code>support:funding_sources:read</code> only adds unlinked sources to a funding-source list. No scope permits posting an arbitrary ledger entry.</li>
+      </ul>
+    </section>
+
+    <!-- 3 ================================================================== -->
+    <section id="requirements">
+      <h2>3. Requirements summary</h2>
+      <p class="src">Sources: <code>requirements.md</code> §2, §3 and §7; owning splits from <code>infra/coverage/requirements.yaml</code>.</p>
+      <p>The requirements use four families of ids. <strong>F</strong> ids are functional requirements, <strong>N</strong> ids are non-functional requirements, <strong>M</strong> ids are the core mechanisms that solve the hard problems, and <strong>X</strong> ids are the exclusions in section 1.3. The last column names the owning split. Every F, N and M id is mapped to named, passing tests, and the build fails if one is not (section 12).</p>
+
+      <h3>3.1 Functional requirements (F)</h3>
+      <table>
+        <thead><tr><th>Id</th><th>Requirement</th><th>Split</th></tr></thead>
+        <tbody>
+          <tr><td>F1</td><td>Onboard with identity verification (KYC) before any funds can move.</td><td>03</td></tr>
+          <tr><td>F2</td><td>Link a bank account (ACH pull and push) and a debit or credit card.</td><td>04</td></tr>
+          <tr><td>F3</td><td>Hold a custodial balance per user, readable in real time.</td><td>02</td></tr>
+          <tr><td>F4</td><td>Top up from a linked funding source.</td><td>05</td></tr>
+          <tr><td>F5</td><td>Cash out to a linked bank account.</td><td>05</td></tr>
+          <tr><td>F6</td><td>Send money to another user by handle, phone number or QR code.</td><td>02</td></tr>
+          <tr><td>F7</td><td>Pay merchants by QR and online, settling into the merchant's payout.</td><td>07</td></tr>
+          <tr><td>F8</td><td>Split a bill or request money from another user.</td><td>08</td></tr>
+          <tr><td>F9</td><td>Full, searchable history with exportable statements.</td><td>09</td></tr>
+          <tr><td>F10</td><td>Real-time notifications for every balance-changing event.</td><td>09</td></tr>
+          <tr><td>F11</td><td>Fraud and risk screening on every money-moving action.</td><td>06</td></tr>
+          <tr><td>F12</td><td>Support tools to dispute, freeze an account, or reverse or refund.</td><td>10</td></tr>
+          <tr><td>F13</td><td>(v2) Debit cards, virtual or physical: real-time authorization, controls, freeze and cancel, every clearing and refund posted.</td><td>14</td></tr>
+          <tr><td>F14</td><td>(v2) Card settlement: match the daily network report, pay exactly what was cleared, book interchange, send disagreements to finance operations.</td><td>15</td></tr>
+          <tr><td>F15</td><td>(v2) Issuer chargebacks: four-eyes above a threshold, refunds netted, wallet credited at filing, representment resolved by amount.</td><td>16</td></tr>
+        </tbody>
+      </table>
+
+      <h3>3.2 Non-functional requirements (N)</h3>
+      <table>
+        <thead><tr><th>Id</th><th>Area</th><th>Target</th><th>Split</th></tr></thead>
+        <tbody>
+          <tr><td>N1</td><td>Ledger correctness</td><td>Zero lost or duplicated funds</td><td>02, 11</td></tr>
+          <tr><td>N2</td><td>Durability</td><td>No acknowledged write is ever lost</td><td>01</td></tr>
+          <tr><td>N3</td><td>Money-movement latency</td><td>p50 &lt; 200 ms, p99 &lt; 800 ms</td><td>02</td></tr>
+          <tr><td>N4</td><td>Read latency</td><td>p50 &lt; 50 ms, p99 &lt; 150 ms</td><td>09</td></tr>
+          <tr><td>N5</td><td>Availability</td><td>99.95% API, 99.99% ledger writes</td><td>13</td></tr>
+          <tr><td>N6</td><td>Consistency</td><td>Strong on the ledger, eventual elsewhere</td><td>02, 09</td></tr>
+          <tr><td>N7</td><td>Idempotency</td><td>Every money-moving request retryable</td><td>01</td></tr>
+          <tr><td>N8</td><td>Auditability</td><td>One immutable entry per balance change</td><td>13</td></tr>
+          <tr><td>N9</td><td>Compliance</td><td>KYC and AML enforced; PCI-DSS at SAQ-A</td><td>03, 04</td></tr>
+          <tr><td>N10</td><td>Scalability</td><td>API scales linearly, ledger by shard</td><td>12</td></tr>
+        </tbody>
+      </table>
+      <p>The N3 test times the whole transfer endpoint, from authentication to the posting and its events. The coverage map records a measured p50 of 15 ms and p99 of 27 ms.</p>
+
+      <h3>3.3 Core mechanisms (M)</h3>
+      <table>
+        <thead><tr><th>Id</th><th>Mechanism</th><th>Split</th></tr></thead>
+        <tbody>
+          <tr><td>M1</td><td>Ledger store: Aurora PostgreSQL by design, PostgreSQL 16 here.</td><td>02</td></tr>
+          <tr><td>M2</td><td>Double-entry ledger, including three-leg merchant postings.</td><td>02, 07</td></tr>
+          <tr><td>M3</td><td>Idempotency that holds under concurrent retries.</td><td>01</td></tr>
+          <tr><td>M4</td><td>Sagas for money movement across outside systems.</td><td>05</td></tr>
+          <tr><td>M5</td><td>Risk at two speeds: synchronous rules, asynchronous scorer.</td><td>06</td></tr>
+          <tr><td>M6</td><td>Card-data (PCI-DSS) scope minimized on purpose.</td><td>04</td></tr>
+          <tr><td>M7</td><td>Reconciliation that is safe to re-run.</td><td>11</td></tr>
+          <tr><td>M8</td><td>Hot accounts serialized through a FIFO queue.</td><td>12</td></tr>
+          <tr><td>M9</td><td>Corrections as new reversing entries.</td><td>10</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- 4 ================================================================== -->
+    <section id="architecture">
+      <h2>4. Architecture</h2>
+      <p class="src">Sources: <code>services/*/src/main.ts</code>; <code>package.json</code>; <code>infra/compose.yaml</code>; <code>infra/bootstrap.ts</code>; queue set-up in <code>packages/history</code>, <code>risk</code>, <code>support-ops</code>, <code>observability</code> and <code>hot-accounts</code>.</p>
+      <p>One npm workspace: 24 packages under <code>packages/</code> hold the logic, and 13 thin entry points under <code>services/</code> run it. Every process shares one PostgreSQL database.</p>
+
+      <h3>4.1 Request path and data stores</h3>
+<pre class="diagram"><code>  Client (none ships here)   Bearer token; Idempotency-Key on money POSTs
+    ▼
+  HTTP services (Fastify)
+  ├─ ledger            transfers, wallet balance
+  ├─ api               KYC, top-ups, cash-outs, merchants, requests, cards
+  ├─ funding-sources   bank accounts and cards
+  ├─ read-api          history, notifications, statements
+  ├─ support           disputes, reversals, freezes, card chargebacks
+  ├─ reconciliation    runs, breaks, drift checks
+  └─ ops               degradation mode, traces, audit, coverage
+    │
+    ├──▶ PostgreSQL 16   ledger, balances, every domain table, outbox, audit
+    ├──▶ DynamoDB        idempotency keys (48-hour lifetime)
+    ├──▶ Redis 7         risk counters and state, balance cache
+    ├──▶ OpenSearch 2    searchable history, one index per month
+    └──▶ S3 and KMS      KYC documents, files, statements, audit exports</code></pre>
+      <p>Locally, Docker Compose runs PostgreSQL, LocalStack for the AWS services (it also starts SNS, which nothing publishes to), Redis and OpenSearch on non-default loopback ports; see <a href="docker.html">Docker</a>.</p>
+
+      <h3>4.2 Events</h3>
+<pre class="diagram"><code>  write transaction (SERIALIZABLE)
+  ├─ ledger entries, balances, domain rows
+  └─ outbox_events row   ◀── enqueueEvent(tx, …)
+           │  both commit, or neither does
+           ▼
+  outbox-publisher   claims rows FOR UPDATE SKIP LOCKED, sends in chunks of 10
+           ▼
+  EventBridge bus "wallet-events"   source "wallet", detail-type = event type
+           │  one rule per consumer; every queue has a dead-letter queue
+           ├─▶ read-side-index ─────▶ read-indexer ─▶ OpenSearch history
+           ├─▶ read-side-notify ────▶ notifier ─────▶ notification inbox
+           ├─▶ risk-scoring ────────▶ risk-scorer ──▶ freeze or step-up
+           ├─▶ support-chargebacks ─▶ support ──────▶ dispute intake
+           └─▶ ops-observability ───▶ ops ──────────▶ correlation index</code></pre>
+      <p>Delivery is at-least-once, so consumers deduplicate on the event id; a dead-letter queue (DLQ) catches messages that keep failing. The risk rule takes <code>transfer.completed</code>, <code>topup.completed</code>, <code>withdrawal.completed</code> and <code>payment.completed</code>; the ops rule takes every event.</p>
+      <div class="warn"><p><strong>Gap: the risk scorer sees only transfers.</strong> Of the four event types the risk rule takes, only <code>transfer.completed</code> is ever emitted. Top-ups, withdrawals and merchant payments are published as <code>topup.settled</code>, <code>cashout.settled</code> and <code>merchant.payment.captured</code>, so post-event risk scoring never sees them (<code>packages/risk/src/consumer.ts</code>, <code>packages/risk/src/bootstrap.ts</code>).</p></div>
+
+      <h3>4.3 Services</h3>
+      <table>
+        <thead><tr><th>Service</th><th>What it runs</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">api</th><td>HTTP: KYC, top-ups, cash-outs, merchants, payments, refunds, payouts, requests, cards and their webhooks. Every 5 s: KYC verdicts, upload and expiry sweeps, KYB and payout sync, card-authorization expiry. Every 60 s: payout batch.</td></tr>
+          <tr><th scope="row">ledger</th><td>HTTP: transfers, wallet balance. Every 30 s: release expired holds.</td></tr>
+          <tr><th scope="row">funding-sources</th><td>HTTP: funding sources. Every 25 ms: drive the rail simulators.</td></tr>
+          <tr><th scope="row">saga-worker</th><td>Every 250 ms: apply stored webhooks and run due saga steps.</td></tr>
+          <tr><th scope="row">outbox-publisher</th><td>Publish committed outbox events to EventBridge.</td></tr>
+          <tr><th scope="row">risk-scorer</th><td>Score completed money movements from its queue.</td></tr>
+          <tr><th scope="row">hot-accounts</th><td>Post queued hot writes. Every 30 s: promote and demote. Hourly: retention.</td></tr>
+          <tr><th scope="row">notifier</th><td>Consume notification events. Every 10 s: send due notifications.</td></tr>
+          <tr><th scope="row">read-api</th><td>HTTP: history, notifications, statements.</td></tr>
+          <tr><th scope="row">read-indexer</th><td>Index events into OpenSearch. Every 5 s: build statements.</td></tr>
+          <tr><th scope="row">reconciliation</th><td>HTTP: runs, breaks, drift. Every 60 s: file ingest, drift check, and stale-pending, unsettled-card and aged-break sweeps.</td></tr>
+          <tr><th scope="row">support</th><td>HTTP: disputes, reversals, freezes, suspense, audit, chargebacks. Every 5 s: chargeback intake, dispute deadlines, approval and chargeback sweeps. Hourly: audit export.</td></tr>
+          <tr><th scope="row">ops</th><td>HTTP: <code>/ops</code>. Consumes every event. Every 60 s: alarms. Hourly: audit export and retention. Every 6 h: audit chain checks.</td></tr>
+        </tbody>
+      </table>
+      <p>Eight services have a <code>start:</code> script in the root <code>package.json</code>; notifier, read-api, read-indexer, reconciliation and support have entry points but no script.</p>
+
+      <h3>4.4 Packages</h3>
+      <p><strong>Platform:</strong> <code>core</code> (<code>Money</code>, ids, errors, logging), <code>config</code>, <code>db</code>, <code>clock</code>, <code>auth</code>, <code>http</code>, <code>idempotency</code>, <code>outbox</code>, <code>observability</code>, <code>test-support</code>. <strong>Domain:</strong> <code>ledger</code>, <code>kyc</code>, <code>rails</code>, <code>money-movement</code> (sagas), <code>risk</code>, <code>merchant-payments</code>, <code>requests</code>, <code>history</code>, <code>notifications</code>, <code>statements</code>, <code>support-ops</code>, <code>reconciliation</code>, <code>hot-accounts</code>, <code>cards</code>. See <a href="packages.html">Packages</a>.</p>
+    </section>
+
+    <!-- 5 ================================================================== -->
+    <section id="ledger">
+      <h2>5. The ledger model</h2>
+      <p class="src">Sources: <code>infra/migrations/0004</code>–<code>0007</code>, <code>0026</code> and <code>0030</code>; <code>packages/ledger/src</code>; <code>packages/core</code>; the split 02 specification; <code>project-manifest.md</code> R1–R4.</p>
+      <h3>5.1 Accounts</h3>
+      <p>The ledger is the single source of truth for money. Every account has a kind, a currency (USD), a status (<code>active</code>, <code>frozen</code> or <code>closed</code>) and two cached totals, <code>balance_cents</code> and <code>pending_cents</code>. Internal accounts are single seeded rows, such as <code>acc_suspense_usd</code>.</p>
+      <table>
+        <thead><tr><th>Kind</th><th>Owner</th><th>Negative?</th><th>Purpose</th></tr></thead>
+        <tbody>
+          <tr><th scope="row"><code>user_wallet</code></th><td>Each user</td><td>Never</td><td>The customer's balance.</td></tr>
+          <tr><th scope="row"><code>merchant_payout</code></th><td>Each merchant</td><td>Never</td><td>Merchant earnings waiting for payout.</td></tr>
+          <tr><th scope="row"><code>funding_clearing</code></th><td>Internal</td><td>May be</td><td>Money arriving from banks and cards.</td></tr>
+          <tr><th scope="row"><code>payout_clearing</code></th><td>Internal</td><td>May be</td><td>Money leaving; the other side of every hold.</td></tr>
+          <tr><th scope="row"><code>fee_revenue</code></th><td>Internal</td><td>May be</td><td>Merchant fees; absorbs write-offs.</td></tr>
+          <tr><th scope="row"><code>suspense</code></th><td>Internal</td><td>May be</td><td>Shortfalls and differences for people to resolve.</td></tr>
+          <tr><th scope="row"><code>card_settlement</code></th><td>Internal (v2)</td><td>May be</td><td>What the platform and the card network owe each other.</td></tr>
+          <tr><th scope="row"><code>interchange_revenue</code></th><td>Internal (v2)</td><td>May be</td><td>Interchange earned as card issuer.</td></tr>
+        </tbody>
+      </table>
+
+      <h3>5.2 Entries</h3>
+      <ul>
+        <li>One row of <code>ledger_entries</code> is one <strong>leg</strong>: an account, a direction (<code>debit</code> or <code>credit</code>), a positive amount, a state and a <code>ref_id</code>. The database computes the signed amount: plus for a credit, minus for a debit.</li>
+        <li>All legs that share a <code>ref_id</code> form one <strong>posting</strong>: two or more legs that sum to zero, checked at COMMIT by a deferred constraint trigger.</li>
+        <li>Entries are <strong>immutable</strong>: a trigger raises on UPDATE or DELETE, and the application role lacks those privileges. A mistake is corrected by a new posting that names the original in <code>reverses_ref_id</code>.</li>
+        <li>The table is partitioned by month; each account maps to one of 1,024 logical shards (an MD5 hash) for a later split across writers.</li>
+        <li>The <code>transactions</code> table holds each posting's customer-facing header: a type (<code>p2p_transfer</code>, <code>topup</code>, <code>withdrawal</code>, <code>merchant_payment</code>, <code>refund</code>, <code>reversal</code>, <code>fee</code>, <code>adjustment</code>, <code>card_purchase</code>, <code>card_chargeback</code>, <code>card_representment</code>) and a status (<code>pending</code>, <code>completed</code>, <code>failed</code>, <code>reversed</code>, <code>partially_reversed</code>).</li>
+      </ul>
+
+      <h3>5.3 States and balances</h3>
+      <p>A leg is written as <code>pending_settlement</code> (promised but not final), <code>settled</code> (final) or <code>released</code> (cancelling an earlier pending leg), and never changes state. Settling money appends new legs.</p>
+<pre class="diagram"><code>  balance_cents = sum of signed amounts of settled legs
+  pending_cents = sum of signed amounts of pending_settlement and released legs
+  available     = balance_cents + min(pending_cents, 0)</code></pre>
+      <p>Incoming money is not available until it settles; outgoing money stops being available at once. Both totals change in the same transaction as the entries, and the drift check re-sums the entries to prove them (section 7.9).</p>
+
+      <h3>5.4 Holds</h3>
+      <p>A hold reserves money before an external step: a pending debit on the held account and a pending credit on <code>payout_clearing</code>, so the available balance drops at once. A hold is idempotent on its saga id and lasts at most seven days; the ledger service releases expired holds every 30 seconds.</p>
+<pre class="diagram"><code>  placeHold                                   new ref, amount A
+    debit  held account       A   pending_settlement
+    credit payout_clearing    A   pending_settlement
+      ├─ settleHold  ─▶ ref_&lt;hold&gt;_settle   (4 legs)
+      │    credit held account       A   released   ┐ cancel the
+      │    debit  payout_clearing    A   released   ┘ pending pair
+      │    debit  held account       A   settled    ┐ move the
+      │    credit counterparty       A   settled    ┘ money
+      └─ releaseHold ─▶ ref_&lt;hold&gt;_release  (2 legs)
+           credit held account       A   released
+           debit  payout_clearing    A   released</code></pre>
+
+      <h3>5.5 Example postings</h3>
+      <ul>
+        <li><strong>Merchant payment of A with fee F:</strong> debit the payer's wallet A; credit <code>merchant_payout</code> A − F; credit <code>fee_revenue</code> F (two legs when F is zero).</li>
+        <li><strong>Card clearing of C:</strong> debit the wallet up to its available balance; debit <code>suspense</code> for the rest; credit <code>card_settlement</code> C.</li>
+        <li><strong>Card settlement line L with interchange I:</strong> debit <code>card_settlement</code> L; credit <code>interchange_revenue</code> I; credit <code>payout_clearing</code> L − I.</li>
+      </ul>
+      <p>In code every amount is one <code>Money</code> type: whole cents, with no division and no conversion from floating point, up to $10 billion.</p>
+    </section>
+
+    <!-- 6 ================================================================== -->
+    <section id="correctness">
+      <h2>6. Correctness guarantees</h2>
+      <p class="src">Sources: <code>packages/db/src/with-transaction.ts</code>; <code>packages/ledger/src/post-entries.ts</code>; <code>packages/idempotency/src/middleware.ts</code>; <code>packages/outbox/src</code>; <code>packages/config/src/env.ts</code>; <code>infra/migrations</code>; specs of splits 01 and 02.</p>
+      <h3>6.1 One transaction boundary</h3>
+      <p>Each mechanism below closes one way to lose or duplicate money (N1).</p>
+      <ul>
+        <li>All money is written inside <code>withTransaction</code> at <strong>SERIALIZABLE</strong> isolation: transactions behave as if run one at a time; when PostgreSQL cannot guarantee that, one fails with error 40001.</li>
+        <li>Errors 40001 (serialization failure) and 40P01 (deadlock) are retried up to five times by default (<code>DB_TX_MAX_RETRIES</code>), with randomized backoff and a fresh connection. When retries run out the API answers <code>503 write_conflict</code> with <code>Retry-After: 1</code>.</li>
+        <li>Transactions cannot nest, and code inside one must not call outside systems, because it may run more than once. Each stores the correlation, request and principal ids for the audit triggers (9.3).</li>
+      </ul>
+
+      <h3>6.2 Posting money with fixed-order locking</h3>
+      <p><code>postEntries</code> is the only way to write ledger legs. Its steps, in order:</p>
+      <ol>
+        <li>Assert SERIALIZABLE, then validate the shape before any lock: two or more legs, positive amounts, no duplicate leg, a zero sum.</li>
+        <li>Lock every account in <strong>one</strong> <code>SELECT … ORDER BY id FOR UPDATE</code>. All writers lock in the same sorted order, so they cannot deadlock.</li>
+        <li>Refuse a <code>ref_id</code> already posted, then apply status: a frozen account blocks plain debits, a closed one blocks everything.</li>
+        <li>Check one currency, then solvency after the posting by the same rule as the database CHECK.</li>
+        <li>Insert all legs in one statement, update the cached balances in sorted order, and enqueue a <code>ledger.posted</code> event in the same transaction.</li>
+      </ol>
+      <p>A test-only <code>postEntriesUnsorted</code> locks in request order; its test must deadlock (40P01).</p>
+
+      <h3>6.3 Rules the database enforces</h3>
+      <ul>
+        <li>Each <code>ref_id</code> sums to zero (a deferred trigger at COMMIT), and entries never change (a trigger, plus privileges revoked from <code>app_rw</code>).</li>
+        <li>CHECK constraints: wallets and merchant payouts never go negative, amounts are positive, ids carry their prefix.</li>
+        <li>Outbox events never change (a content-immutability trigger); read-only mode pauses money writes (a guard trigger raising SQLSTATE 55006; 10.1).</li>
+        <li>High-value reversals need a second agent: CHECKs against self-approval and against executing without a required approval.</li>
+        <li>No column can hold a card number: the schema, plus a <code>contains_pan_like</code> CHECK on free text (9.1).</li>
+      </ul>
+
+      <h3>6.4 Idempotency (M3)</h3>
+      <p>Mobile networks drop requests halfway, and the only safe recovery is to send the same request again. Every money-moving POST needs an <code>Idempotency-Key</code>, minted once by the client when the customer taps Pay and reused on every retry. Keys live in DynamoDB as <code>{userId}#{key}</code> for 48 hours; the stored identity covers the body hash, method and resolved path.</p>
+      <ul>
+        <li>Missing header: <code>400 idempotency_key_required</code>; malformed or repeated: <code>400 idempotency_key_invalid</code>.</li>
+        <li>First request: the key is claimed as <em>processing</em> and the handler runs. Same key meanwhile: <code>409 request_still_processing</code>.</li>
+        <li>Same key with a different body, method or path: <code>422 idempotency_key_reused_with_different_body</code>.</li>
+        <li>Same key after completion: a byte-identical replay with <code>idempotent-replay: true</code>.</li>
+        <li>Key store unavailable: <code>503</code>. The middleware fails closed.</li>
+      </ul>
+      <p>Only 2xx and deterministic 4xx responses (not 409 or 429) up to 64 KB are stored. After a 409, a 429 or a known rollback the key is released; after an unknown outcome it is kept, because “a stuck key is recoverable, a double-post is not”.</p>
+
+      <h3>6.5 Transactional outbox</h3>
+      <p><code>enqueueEvent(tx, …)</code> writes the event in the caller's transaction, so an event exists exactly when its change committed. Types read <code>&lt;aggregate&gt;.&lt;verb&gt;</code>, payloads are JSON objects of at most 240 KB, and an event without a correlation context is refused. Delivery (4.2) is watched by <code>outbox_lag</code> and <code>outbox_poison_total</code>.</p>
+
+      <h3>6.6 Exactly-once effects across systems</h3>
+      <ul>
+        <li><strong>Rail calls</strong> run outside any transaction under a stable key, <code>&lt;saga id&gt;:submit_rail</code>; <strong>webhooks</strong> are deduplicated on the provider and its event id.</li>
+        <li><strong>Ledger steps</strong> are idempotent: a hold is keyed by its saga, a settled hold ignores a second settle, and a <code>ref_id</code> posts once.</li>
+        <li><strong>Reconciliation</strong> records each posting under a derived ref first (7.9); <strong>card chargebacks</strong> re-drive a durable <code>approved</code> state under one key (7.8).</li>
+      </ul>
+
+      <h3>6.7 When the commit outcome is unknown</h3>
+      <p>If the connection dies during COMMIT, nobody knows whether the transaction committed. <code>withTransaction</code> does not guess or retry: it raises <code>TxInDoubt</code> (<code>500 tx_in_doubt</code>). The idempotency key stays claimed, so a retry cannot run the request twice; a test kills a connection during COMMIT to prove it.</p>
+    </section>
+
+    <!-- 7 ================================================================== -->
+    <section id="flows">
+      <h2>7. Key flows</h2>
+      <p class="src">Sources: the specification, plan, package source and migrations of the splits in each heading.</p>
+      <p>Each money-moving POST passes idempotency (6.4); each posting uses <code>postEntries</code> (6.2).</p>
+
+      <section id="flow-signup">
+        <h3>7.1 Sign-up and KYC (split 03)</h3>
+        <ol>
+          <li><strong>Register.</strong> <code>POST /v1/users</code> creates the user (<code>usr_…</code>, handle, phone number) as <code>unverified</code>. No token is returned.</li>
+          <li><strong>Identity data.</strong> <code>POST /v1/kyc/cip</code>, stored encrypted (9.4); a government id already on file gets <code>422 duplicate_government_id</code>.</li>
+          <li><strong>Documents.</strong> <code>POST /v1/kyc/documents</code> gives a presigned S3 upload (15 MB, SSE-KMS, 15 minutes), then <code>…/complete</code>; unfinished uploads are abandoned after 24 hours.</li>
+          <li><strong>Submit.</strong> <code>POST /v1/kyc/submit</code> sends the case to the provider and screens sanctions; the status becomes <code>pending</code>.</li>
+          <li><strong>Decide.</strong> The api service polls verdicts every 5 seconds. Cases that need people, including three provider timeouts, go to <code>manual_review</code> and <code>/v1/kyc/reviews</code>; a fuzzy sanctions match needs two reviewers, a document pend one.</li>
+          <li><strong>Status.</strong> <code>GET /v1/kyc/status</code>. Under the tipping-off rule the customer never learns of a sanctions or AML finding and sees <code>unable_to_verify</code>.</li>
+        </ol>
+        <p>States: <code>unverified</code>, <code>pending</code>, <code>manual_review</code>, <code>approved</code>, <code>rejected</code>, <code>suspended</code> (17 allowed transitions). The <strong>identity gate</strong> on every movement is one primary-key read in the transaction and fails closed: <code>403</code> (<code>kyc_required</code>, <code>kyc_rejected</code>, <code>kyc_suspended</code>, <code>recipient_kyc_required</code>, <code>sanctions_block</code>) or <code>503 screening_unavailable</code>. Merchants pass the same machine as KYB (owners of 25% or more and a control person).</p>
+        <div class="warn"><p><strong>Gap: nothing opens a customer wallet.</strong> The split 02 documents say split 03 opens the <code>user_wallet</code> with <code>openAccount</code> on KYC approval. No production code does: only test helpers create wallets, and production calls <code>openAccount</code> only for merchant payouts. A user created through the API gets <code>404 wallet_not_found</code> on a top-up or transfer.</p></div>
+      </section>
+
+      <section id="flow-topup">
+        <h3>7.2 Funding sources and top-up (splits 04, 05)</h3>
+        <ol>
+          <li><strong>Link.</strong> <code>POST /v1/funding-sources</code> needs approved KYC. A card is kept only as a processor token, brand, last four digits and expiry. A bank account is verified instantly or by micro-deposits of 1–99 cents (3 attempts, 10 days, no ledger entries). Unlinking is a soft delete.</li>
+          <li><strong>Reserve.</strong> <code>POST /v1/topups</code> starts a saga (<code>sag_…</code>). One transaction checks KYC, the funding source and risk, then holds the amount on <code>funding_clearing</code>.</li>
+          <li><strong>Call the rail</strong> outside any transaction (6.6): 10-second timeout, up to 6 attempts (backoff 1 to 32 seconds); an unknown answer is probed after 1, 5 and 15 minutes, 1 hour, then hourly.</li>
+          <li><strong>Post pending.</strong> When the rail accepts: release the hold, post a pending credit to the wallet and debit to <code>funding_clearing</code>, and record an expectation for reconciliation.</li>
+          <li><strong>Settle.</strong> A webhook or a reconciliation match settles the ref and emits <code>topup.completed</code>.</li>
+          <li><strong>Undo.</strong> Before posting, release the hold; before settlement, release the pending legs; after a return, claw back up to the available balance, book any shortfall to suspense and emit <code>wallet.overdrawn</code>.</li>
+        </ol>
+        <p>An unknown top-up is abandoned after 15 minutes. After the rail accepts, a failing pending posting parks the saga for a person instead of compensating; compensation is tried at most five times.</p>
+      </section>
+
+      <section id="flow-p2p">
+        <h3>7.3 Person-to-person transfer (splits 02, 12)</h3>
+        <ol>
+          <li><strong>Request.</strong> <code>POST /v1/transfers</code> names exactly one of a handle, a phone number or a QR token. Amount 1 to 100,000,000 cents; note up to 280 characters; USD only.</li>
+          <li><strong>Resolve.</strong> The sender's wallet must exist (<code>404</code>). A QR token is checked on the database clock, and any amount it carries must match.</li>
+          <li><strong>Gates.</strong> KYC and sanctions for both parties, then the risk gate (8.2) outside the transaction.</li>
+          <li><strong>Hot routing.</strong> If either wallet is hot (10.3), the write is queued: <code>202</code> with a hot-write id.</li>
+          <li><strong>Post.</strong> One SERIALIZABLE transaction stores the screening records, posts two legs, writes the <code>p2p_transfer</code> header and enqueues <code>transfer.completed</code>. After commit, cached balances are invalidated; the receipt includes <code>newAvailableBalanceCents</code>.</li>
+        </ol>
+      </section>
+
+      <section id="flow-cashout">
+        <h3>7.4 Cash-out and payouts (splits 05, 07)</h3>
+        <ol>
+          <li><strong>Request.</strong> <code>POST /v1/withdrawals</code>, always to a linked bank account (a CHECK on the saga).</li>
+          <li><strong>Reserve.</strong> The top-up checks, then a hold on the wallet (<code>422 insufficient_funds</code> if unaffordable).</li>
+          <li><strong>Rail and posting</strong> as in 7.2: a pending debit to the wallet and credit to <code>payout_clearing</code>, settled into <code>withdrawal.completed</code>.</li>
+          <li><strong>Unknown outcome.</strong> After 24 hours the saga moves to <code>needs_operator</code> and keeps the hold for a person to decide. A bank return after settlement credits the wallet back.</li>
+        </ol>
+        <p><strong>Merchant payouts</strong> use the same saga (kind <code>merchant_payout</code>), daily, weekly or manually. The 60-second batch pays the whole available balance (at least 100 cents, one live payout per merchant). A rail return blocks further payouts. There is no payout aging.</p>
+      </section>
+
+      <section id="flow-merchant">
+        <h3>7.5 Merchant payment and refund (split 07)</h3>
+        <ol>
+          <li><strong>Onboard.</strong> <code>POST /v1/merchants</code>, then KYB: <code>kyb_pending</code>, <code>kyb_review</code>, then <code>active</code>, <code>rejected</code> or <code>suspended</code>. Activation opens the <code>merchant_payout</code> account in the same transaction.</li>
+          <li><strong>QR codes</strong> read <code>DWP1.&lt;payload&gt;.&lt;HMAC&gt;</code>: <code>mps</code>, a static merchant code; <code>mpd</code>, one payment intent, 300 seconds; <code>cpm</code>, shown by the customer, single use, 60 seconds.</li>
+          <li><strong>Pay.</strong> <code>POST /v1/payments</code> posts three legs (5.5). The fee is basis points rounded half up plus a fixed part; a fee at or above the amount is refused (<code>422</code>).</li>
+          <li><strong>Pay online.</strong> A payment intent moves <code>requires_payer</code> → <code>requires_confirmation</code> → <code>requires_capture</code> → <code>captured</code>, or ends <code>canceled</code>, <code>expired</code> or <code>failed</code>. Confirm holds the funds; capture releases the hold and posts.</li>
+          <li><strong>Refund.</strong> <code>POST /v1/refunds</code> posts reversing entries, rounding fees cumulatively so refunds never return more fee than was charged. After a payout, the merchant leg is capped at its available balance, the rest goes to suspense, and payouts block (<code>refund_shortfall</code>) until operations clear it.</li>
+        </ol>
+      </section>
+
+      <section id="flow-requests">
+        <h3>7.6 Requests and bill splits (split 08)</h3>
+        <ol>
+          <li><strong>Request.</strong> <code>POST /v1/requests</code> asks for money; nothing moves and nothing is held.</li>
+          <li><strong>Respond.</strong> The payer accepts or declines; the requester can cancel. Accepting runs the transfer in the same transaction as the state change, after the KYC and risk gates.</li>
+          <li><strong>Expire.</strong> After 30 days. Expiry is checked inside the accept transaction, so the gate holds even if the sweeper never runs.</li>
+          <li><strong>Split.</strong> <code>POST /v1/bill-splits</code> creates one request per participant. In an even split the first participants (as many as the remainder) pay one cent more. Custom shares must add up to the total (a deferred trigger); a zero share creates no request. Concurrent accepts give exactly one <code>split.settled</code>.</li>
+        </ol>
+      </section>
+
+      <section id="flow-cards">
+        <h3>7.7 Card authorization, clearing and settlement (splits 14, 15)</h3>
+        <p><code>POST /v1/cards</code> issues a Visa or Mastercard card; physical cards need activation. A user may hold 5 live cards, 1 of them physical. Controls: a per-transaction limit, a rolling 24-hour limit and blocked merchant categories (MCCs); cash categories 6010 and 6011 are always declined.</p>
+        <ol>
+          <li><strong>Authorize.</strong> The processor calls <code>/webhooks/card-issuing</code>. One SERIALIZABLE transaction locks the card, checks KYC, card state, controls and risk, and places one hold of up to seven days.</li>
+          <li><strong>Decline.</strong> The transaction rolls back and the decline is recorded separately, by a fixed precedence of reasons such as <code>card_frozen</code>, <code>exceeds_daily_limit</code>, <code>risk_blocked</code> and <code>insufficient_funds</code>; in read-only mode, <code>system_read_only</code>.</li>
+          <li><strong>Clear.</strong> The clearing releases the hold and posts the purchase (5.5). It always posts: a shortfall goes to suspense with <code>card.shortfall.recorded</code>, never to a decline.</li>
+          <li><strong>Refund or expire.</strong> A refund credits the wallet, or suspense if it is closed. Uncleared authorizations expire on the api service's 5-second tick.</li>
+          <li><strong>Settle.</strong> The daily network report is a signed CSV in S3 whose trailer declares the net (purchases − refunds − net interchange). Lines match exactly on <code>network_txn_id</code> and settle as in 5.5, so the cash posted equals the declared net. Differences become breaks; a movement unsettled after 3 days raises <code>stale_pending</code>.</li>
+        </ol>
+      </section>
+
+      <section id="flow-disputes">
+        <h3>7.8 Disputes and chargebacks (splits 10, 16)</h3>
+        <ol>
+          <li><strong>Open.</strong> <code>POST /v1/disputes</code>, within 60 days; then add evidence (10 MB a file) or withdraw.</li>
+          <li><strong>Work.</strong> Agents assign, transition, add evidence and record outcomes under <code>/support/disputes</code>. Statuses: <code>open</code>, <code>under_review</code>, <code>evidence_submitted</code>, <code>won</code>, <code>lost</code>, <code>closed</code>. From the platform's side, <code>won</code> means the funds stay and <code>lost</code> means a reversal stands. The default response window is 20 days.</li>
+          <li><strong>Correct.</strong> <code>/support/reversals</code> requests a <code>full_reversal</code>, <code>partial_reversal</code> (pro rata), <code>representment_restore</code> or <code>suspense_write_off</code>, always as a new posting. A shortfall on a clawback goes to suspense.</li>
+          <li><strong>Approve.</strong> Four-eyes applies at 50,000 cents ($500) or more by default, to anything touching suspense and to every write-off. The need is fixed at request time; requests expire after 24 hours.</li>
+          <li><strong>Freeze.</strong> <code>/support/accounts/:userId/freeze</code>. Freezes stack by origin (<code>risk</code>, <code>agent</code>, <code>legal</code>, <code>dispute</code>); releasing a risk freeze needs two agents. A network chargeback on a card top-up is reversed at once, with a freeze only if suspense opens.</li>
+        </ol>
+        <p><strong>Issuer chargebacks (split 16)</strong> start from a cardholder's dispute of a card purchase. Statuses: <code>pending_approval</code>, <code>approved</code>, <code>filed</code>, <code>represented</code>, <code>rejected</code>, <code>network_declined</code>, <code>expired</code>.</p>
+        <ol>
+          <li><strong>Request.</strong> <code>POST /support/disputes/:id/chargeback</code> needs both <code>support:dispute:write</code> and <code>support:reversal:request</code>, and a reason: <code>fraud</code>, <code>not_received</code>, <code>not_as_described</code>, <code>duplicate</code>, <code>incorrect_amount</code> or <code>credit_not_processed</code>.</li>
+          <li><strong>Cap and approve.</strong> A is at most the capture less refunds and earlier chargebacks; below the support four-eyes threshold it is <code>approved</code> at once, otherwise a second agent approves it.</li>
+          <li><strong>File.</strong> The processor call runs between two transactions, idempotent on the chargeback id; a sweep re-drives <code>approved</code> after one minute until the posting lands exactly once.</li>
+          <li><strong>Post.</strong> Debit <code>card_settlement</code> A; credit suspense up to any shortfall recorded there; credit the wallet with the rest.</li>
+          <li><strong>Representment.</strong> The merchant may claim back R, posted like a clearing with the wallet debit capped at A. R = A resolves as <code>won</code>; a smaller R, or none in time, as <code>lost</code>. Both movements settle through the daily report, and split 10's reversal path refuses card movements.</li>
+        </ol>
+      </section>
+
+      <section id="flow-recon">
+        <h3>7.9 Reconciliation (split 11)</h3>
+        <ol>
+          <li><strong>Collect.</strong> Files arrive from three rails: <code>bank_ach</code> (NACHA and ACH CSV), <code>card_network</code> and <code>card_issuing</code>, stored in S3 with their SHA-256 hash and never overwritten once sealed.</li>
+          <li><strong>Ingest</strong> the previous business day's files. Four layers make this safe to repeat: the file hash, a hash per record, a <code>recon_postings</code> row under a derived ref before each posting, and one active run per file. The same file twice gives byte-identical results.</li>
+          <li><strong>Match</strong> with zero tolerance. P0 drops known records and flags in-file repeats; P1 matches many records to one expectation by rail reference; P2 does so when net differs from gross, posting the fee apart; P3 marks <code>amount_mismatch</code>; P4 matches one record to a batch; P5 matches a composite key only with exactly one candidate; P6 turns the rest into breaks.</li>
+          <li><strong>Settle</strong> with <code>settleRef</code>, which commutes with the webhook's settle: the second changes nothing.</li>
+          <li><strong>Resolve breaks</strong>: <code>unmatched_in_file</code>, <code>unmatched_in_ledger</code>, <code>amount_mismatch</code>, <code>duplicate_in_file</code>, <code>stale_pending</code>. Rail fees go to suspense and are written off; moving 50,000 cents or more into a wallet needs four-eyes.</li>
+          <li><strong>Check drift.</strong> Re-sum each account's entries against its cached totals, in REPEATABLE READ chunks on the primary, with checkpoints and zero tolerance; a finding raises <code>ledger_drift</code>.</li>
+        </ol>
+      </section>
+    </section>
+
+    <!-- 8 ================================================================== -->
+    <section id="risk">
+      <h2>8. Risk, fraud and compliance</h2>
+      <p class="src">Sources: <code>06-risk-fraud/spec.md</code> §6; <code>infra/migrations/0010_risk.sql</code>; <code>packages/risk/src</code> (<code>evaluator.ts</code>, <code>scorer.ts</code>, <code>index.ts</code>); <code>03-identity-kyc</code>; <code>requirements.md</code> M5 and §9.</p>
+
+      <h3>8.1 Compliance gates</h3>
+      <ul>
+        <li><strong>KYC and sanctions.</strong> No money moves until both parties are KYC-approved and clear of sanctions. Screening runs at onboarding, on list refresh and on every movement for every party, within 40–50 ms; both checks fail closed (7.1).</li>
+        <li><strong>AML evidence.</strong> Screening records are immutable and carry the <code>ref_id</code> and amount; KYC status history is kept. Case management and SAR filing are out of scope (X10).</li>
+      </ul>
+
+      <h3>8.2 The synchronous risk gate</h3>
+      <p>Every money-moving action passes a rules engine with a hard 50 ms budget, in three phases: phase 0 uses only the request; phase 1 makes one Redis Lua call that increments counters before reading them; phase 2 reads PostgreSQL only on a cache miss.</p>
+      <p>The seeded rules block an action, except R8, which only flags it. R0 <code>account_frozen</code> and R1 <code>step_up_required</code>: the account is frozen or awaits a step-up check. R2 <code>velocity_count</code>: more than 5 attempts in 10 minutes. R3 <code>velocity_amount</code>: more than 200,000 cents in 24 hours. R4 <code>amount_ceiling</code>: more than 500,000 cents in one action. R5 <code>device_denylist</code> and R6 <code>ip_denylist</code>: a listed device or IP address. R7 <code>device_shared</code>: a device used by more than 4 users in 30 days. R8 <code>ip_multi_user</code>: an IP address used by more than 10 users in 24 hours, since shared networks put many honest users on one address. R9 <code>device_strikes</code>: a device with 3 strikes.</p>
+      <p>Failing open (allowing an action when the gate cannot decide in time) is narrow and counted: R0 and R1 never fail open, and every fail-open is recorded and raises <code>risk_gate_fail_open</code>. Rules reload every 5 seconds, change only with an <code>If-Match</code> version and are audited; the service will not start with an empty rule table. Tests show p50 ≤ 5 ms and p99 ≤ 50 ms over 500 warm assessments.</p>
+      <div class="note"><p><strong>Rule administration is not mounted.</strong> <code>@app/risk</code> exports the <code>/v1/admin/risk/…</code> routes for rules, decisions and denylists, but no service registers them at this commit.</p></div>
+
+      <h3>8.3 The asynchronous scorer</h3>
+      <p>The risk-scorer scores each completed movement with six weighted signals: D1 <code>fan_out</code> (30), more than 8 counterparties in an hour; D2 <code>new_account_velocity</code> (25), 3 or more movements on a wallet under a day old; D3 <code>structuring</code> (35), 4 or more movements in a day just under the R4 ceiling that together exceed it; D4 <code>pass_through</code> (30), 80% or more of a credit leaving within 15 minutes; D5 <code>shared_device_strikes</code> (25); and D6 <code>recent_fail_open</code> (10). A score of 80 or more freezes the account, 50 or more forces a step-up. The scorer can freeze but never unfreeze; freezes go through split 10's mechanism. Target lag is p95 under 5 seconds, and a message moves to the DLQ after 5 failed receives.</p>
+    </section>
+
+    <!-- 9 ================================================================== -->
+    <section id="security">
+      <h2>9. Security and privacy</h2>
+      <p class="src">Sources: specs of splits 04, 10 and 13; <code>infra/migrations/0003</code>, <code>0011</code>, <code>0016</code>, <code>0019</code> and <code>0024</code>; <code>packages/config/src/env.ts</code>; <code>packages/support-ops/src/export.ts</code>; <code>packages/observability/src/export.ts</code>; <code>requirements.md</code> §9.</p>
+
+      <h3>9.1 No card numbers, anywhere</h3>
+      <p>A card number is a PAN (primary account number). The platform keeps only a processor token, brand, last four digits and expiry, so its card-data (PCI-DSS) scope stays at SAQ-A. Five layers keep it that way: the schema has no PAN column and free-text columns carry a <code>contains_pan_like</code> CHECK; a test walks the live schema to prove no column can hold one; a sweep after the suite looks for Luhn-valid numbers in stored data; <code>panGuard</code> rejects request bodies that contain one; and logs are redacted.</p>
+
+      <h3>9.2 Least privilege and four-eyes</h3>
+      <ul>
+        <li>Staff guards require an <code>agt_</code> principal and specific scopes (section 2). <strong>Four-eyes</strong>, a second and different approver, protects high-value reversals, suspense movements and write-offs, large card chargebacks and reconciliation resolutions, and the release of risk freezes. Database CHECKs forbid self-approval. Thresholds default to 50,000 cents and are configurable.</li>
+        <li>Migration 0003 creates six least-privilege roles without login rights; tests assume them to prove the grants (a notifier ledger write fails with 42501). <code>app_rw</code>, the application, may read and insert ledger entries but never change them; <code>notifier_rw</code> and <code>wallet_ops</code> have no ledger grant; <code>read_side_ro</code>, <code>wallet_audit_reader</code> and <code>wallet_recon</code> serve the read side, audit reads and reconciliation.</li>
+      </ul>
+
+      <h3>9.3 Tamper-evident audit stores</h3>
+      <ul>
+        <li><code>audit.ledger_mutations</code> gets one row per ledger entry, written at COMMIT by <code>SECURITY DEFINER</code> triggers (functions that run with their owner's rights); the application role has no privilege on it. Rows are hash-chained per schema and shard, so a changed or missing row breaks the chain.</li>
+        <li><code>audit.support_actions</code> is a hash-chained, insert-only log of support actions.</li>
+        <li>Both are exported hourly to S3 with Object Lock in compliance mode: a copy nobody can alter. The ops service verifies chains and completeness every 6 hours (<code>audit_chain_broken</code>, <code>audit_unattributed</code>). A test checks one audit row per entry over a random 500-operation run.</li>
+      </ul>
+
+      <h3>9.4 Encryption, secrets and signatures</h3>
+      <ul>
+        <li>Identity data uses envelope encryption with AWS KMS, the Key Management Service (AES-256-GCM with associated data, alias <code>alias/wallet-pii</code>); KYC documents use SSE-KMS. Duplicate government ids are found by HMAC fingerprint, never by comparing raw ids.</li>
+        <li>Any configuration value can be a <code>secretsmanager://&lt;name&gt;</code> reference, resolved through AWS Secrets Manager at start-up. Webhooks are HMAC-signed with a timestamp window, and the card-issuing webhook has its own secret; QR codes and card settlement reports are signed too.</li>
+        <li>The requirements also name TLS 1.2 or later, mutual TLS and a SOC 2 control mapping: deployment and process concerns that the code does not show.</li>
+      </ul>
+    </section>
+
+    <!-- 10 ================================================================= -->
+    <section id="operations">
+      <h2>10. Operations</h2>
+      <p class="src">Sources: specs of splits 09, 12 and 13; <code>packages/observability/src</code> (<code>mode.ts</code>, <code>alarms.ts</code>, <code>sli.ts</code>); <code>packages/hot-accounts/src</code>; <code>packages/history/src/os-client.ts</code>; <code>infra/migrations/0020</code> and <code>0021</code>.</p>
+
+      <h3>10.1 Degradation modes</h3>
+      <p>The system runs in one declared mode, enforced twice: at the HTTP edge and by a database trigger.</p>
+      <ul>
+        <li><code>full</code>: everything runs.</li>
+        <li><code>read_only</code>: reads and non-financial changes run; money-moving routes answer <code>503 service_read_only</code>, the database raises SQLSTATE 55006, and card authorizations are declined.</li>
+        <li><code>outage</code>: only corrections run; everything else answers <code>503 service_unavailable</code> and <code>/readyz</code> reports not ready.</li>
+      </ul>
+      <p>Corrections always pass: <code>/support</code>, <code>/ops</code>, <code>/webhooks</code>, <code>/v1/ops</code> and <code>/v1/admin</code>. <code>PUT /ops/mode</code> needs <code>support:write</code>, a reason of 3 or more characters and the expected version, and a direct move from <code>outage</code> to <code>full</code> is refused. Dependencies degrade on their own terms: history answers <code>503</code> while OpenSearch is down (a circuit breaker opens after 5 failures or a 2-second timeout and retries after 10 seconds), the risk gate fails open narrowly, and KYC screening and the idempotency store fail closed.</p>
+
+      <h3>10.2 Observability and service levels</h3>
+      <ul>
+        <li>A correlation id travels from the HTTP request through the transaction, the outbox event and every consumer; <code>/ops/traces/:correlationId</code> shows the whole path. Spans are buffered (at most 10,000) and flushed every 500 ms.</li>
+        <li>Alarms, evaluated every 60 seconds: <code>ledger_drift</code>, <code>drift_check_stale</code>, <code>recon_break_opened</code>, <code>suspense_growing</code>, <code>recon_match_rate_low</code>, <code>saga_stuck</code>, <code>saga_abandoned</code>, <code>fraud_score_spike</code>, <code>risk_gate_fail_open</code>, <code>risk_gate_block_rate</code>, <code>indexer_lag</code>, <code>outbox_lag</code>, <code>outbox_poison</code>, <code>ledger_deadlock</code>, <code>partition_runway</code>, <code>audit_chain_broken</code>, <code>audit_unattributed</code>, <code>availability_burn</code>, <code>mode_degraded</code>, <code>hot_queue_age</code>, <code>hot_cache_invalidate_failed</code>.</li>
+        <li>Service levels are measured in one-minute buckets: <code>api</code> against 99.95% and <code>ledger_write</code> against 99.99%. A 4xx counts as good (a correct answer to a wrong request), as does a 503 caused by a declared mode. A fast-burning error budget raises <code>availability_burn</code>; <code>/ops/availability</code> reports the figures.</li>
+      </ul>
+
+      <h3>10.3 Hot accounts</h3>
+      <p>A <strong>hot account</strong> takes so many writes, such as a large merchant on a busy day, that waiting for its row lock becomes the bottleneck. Sharding does not help, because the contention is on one row.</p>
+<pre class="diagram"><code>  POST /v1/transfers ─▶ ledger: is either wallet hot?
+                          │ no:  post now, 200 with a receipt
+                          │ yes: SQS FIFO wallet-hot-writes.fifo,
+                          │      answer 202 with a hot-write id
+                          ▼
+           hot-accounts worker ─▶ postEntries, in order per account
+                          │
+  GET /v1/hot-writes/:id ◀┘  the client polls for the result</code></pre>
+      <p>Contention counters promote and demote accounts on a 30-second evaluation. Balances are cached in Redis (<code>wal:bal:…</code>) and invalidated after each commit. The FIFO only orders writes; the sorted locks of section 6.2 stay the correctness mechanism, and concurrent credits to one hot account must not deadlock.</p>
+
+      <h3>10.4 Read side</h3>
+      <p>The read-indexer writes events into monthly OpenSearch indices with external versioning, so an old event never overwrites a newer one. A Redis lag gauge feeds <code>indexer_lag</code>, and a test asserts lag under 5 seconds. Statements are CSV files in S3 with presigned downloads. Notifications go through a logging provider, honour preferences and quiet hours, are sent once per event, user and channel, and always reach the in-app inbox, which cannot be turned off.</p>
+    </section>
+
+    <!-- 11 ================================================================= -->
+    <section id="splits">
+      <h2>11. The 16 splits</h2>
+      <p class="src">Sources: <code>BUILD-GUIDE.md</code>; <code>project-manifest.md</code> §3 and §4; the split folders 01 to 16.</p>
+      <p>Each split has a specification, a plan and review records, and builds only on splits already closed. Splits 01–13 are v1; 14–16 are the first v2 splits. Build order: 01; then 02, 03 and 06; then 08, 09 and 12; then 04, 05 and 07; then 10 and 11 in parallel; then 13, 14, 15 and 16.</p>
+      <table>
+        <thead><tr><th>Split</th><th>Delivered</th><th>What it teaches</th></tr></thead>
+        <tbody>
+          <tr><td>01 Foundation</td><td>Transactions, idempotency, outbox</td><td>Retries that never double-post.</td></tr>
+          <tr><td>02 Ledger core</td><td>Accounts, entries, holds, P2P</td><td>Zero-sum in SQL; sorted locks.</td></tr>
+          <tr><td>03 Identity, KYC</td><td>KYC, sanctions, identity gate</td><td>A gate that fails closed.</td></tr>
+          <tr><td>04 Funding</td><td>Bank and card links, simulators</td><td>Prove no column can hold a PAN.</td></tr>
+          <tr><td>05 Money movement</td><td>Top-up and cash-out sagas</td><td>Reserve, call, confirm or undo.</td></tr>
+          <tr><td>06 Risk, fraud</td><td>Risk gate and scorer</td><td>Fail-open is a counted decision.</td></tr>
+          <tr><td>07 Merchants</td><td>QR, payments, refunds, payouts</td><td>Three legs still sum to zero.</td></tr>
+          <tr><td>08 Requests</td><td>Requests and bill splits</td><td>Correct without the sweeper.</td></tr>
+          <tr><td>09 Read side</td><td>History, statements, notifications</td><td>Eventual, with a tested lag.</td></tr>
+          <tr><td>10 Disputes, ops</td><td>Disputes, reversals, freezes</td><td>Fix by new postings; four-eyes.</td></tr>
+          <tr><td>11 Reconciliation</td><td>Ingest, matching, breaks, drift</td><td>Re-runs are byte-identical.</td></tr>
+          <tr><td>12 Hot accounts</td><td>FIFO path, promotion, cache</td><td>A queue above correct writes.</td></tr>
+          <tr><td>13 Observability</td><td>Tracing, alarms, audit, modes</td><td>Independent audit; coverage gate.</td></tr>
+          <tr><td>14 Card issuing</td><td>Cards, authorization, clearing</td><td>Decide in ms, honour for days.</td></tr>
+          <tr><td>15 Card settlement</td><td>Network report, interchange</td><td>Prove cash matches the ledger.</td></tr>
+          <tr><td>16 Chargebacks</td><td>Chargebacks, representments</td><td>Re-drive until it posts once.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- 12 ================================================================= -->
+    <section id="testing">
+      <h2>12. Testing and the definition of done</h2>
+      <p class="src">Sources: <code>README.md</code>; <code>BUILD-GUIDE.md</code>; <code>package.json</code>; <code>vitest.config.ts</code>; <code>infra/coverage/requirements.yaml</code> and <code>audit.ts</code>; the ledger test <code>ledger.invariants.property.int.test.ts</code>; split 16's <code>reviews/dod-audit.md</code>.</p>
+
+      <h3>12.1 No mocks for infrastructure</h3>
+      <p>Integration tests (<code>*.int.test.ts</code>) run against the live Docker Compose stack: real PostgreSQL, LocalStack, Redis and OpenSearch. A passing test has passed against real PostgreSQL isolation, real SQS delivery and real LocalStack behaviour. Unit tests run in a separate Vitest project that cannot see <code>.env</code>. Vitest uses 8 workers by default (<code>VITEST_MAX_WORKERS</code> lowers it), each with 5 database connections.</p>
+
+      <h3>12.2 Tests that attack the design</h3>
+      <ul>
+        <li><strong>Property tests.</strong> The ledger test applies 500 random valid operations from a seeded generator, so a failure can be replayed, then checks five invariants: the whole table sums to zero; every cached total equals a fresh re-sum; no wallet or payout account ever went negative; every <code>ref_id</code> sums to zero; the entry count matches the operations exactly. Other splits do the same for bill-split rounding, clawbacks, card issuing and settlement files.</li>
+        <li><strong>Race tests.</strong> The idempotency race runs 50 times in a row (<code>npm run test:m3</code>) and must give one 200, one 409 and one handler execution each time; the unsorted-lock control must deadlock; concurrent hot-account credits must not.</li>
+        <li><strong>Tests that prove a check can fail.</strong> An unconstrained text column must fail the card-number schema walk; an injected drift must be caught.</li>
+        <li><strong>Failure injection.</strong> A connection killed during COMMIT must give <code>TxInDoubt</code>; a 60 ms Redis stall must give a counted fail-open.</li>
+      </ul>
+
+      <h3>12.3 The coverage audit and the gate</h3>
+      <p><code>infra/coverage/requirements.yaml</code> maps each of the 44 ids to its owning split and to named tests (“suite &gt; test name”); the X ids are declared exclusions. After the suite runs, <code>infra/coverage/audit.ts</code> reads the map, the Vitest JSON report and the requirement ids, records the run in <code>audit.coverage_runs</code> (git commit plus hashes of map and report), and fails the build on any undeclared gap. <code>/ops/coverage</code> shows the result.</p>
+      <p><code>npm run verify</code> runs <code>typecheck</code>, <code>lint</code>, <code>smoke</code>, the full suite and <code>coverage:audit</code>. At this commit it reports 1481 tests passing in 159 files and exit code 0. CI runs the same gate on pushes to <code>main</code>, pull requests and on demand: Node 24, start the stack, migrate, bootstrap, verify, and upload logs and the report on failure. Splits 02–16 each close with a definition-of-done audit in <code>reviews/dod-audit.md</code>; split 16's records 1481 of 1481 tests green and 44 requirements with 0 gaps. See the <a href="testing.html">Testing</a> page to run the suites.</p>
+    </section>
+
+    <!-- 13 ================================================================= -->
+    <section id="stack">
+      <h2>13. Technology stack and why</h2>
+      <p class="src">Sources: <code>README.md</code> (Stack); <code>project-manifest.md</code> §2 (locked stack, deviations D1–D4, non-negotiables); <code>package.json</code> and the package manifests; <code>eslint.config.js</code>.</p>
+      <table>
+        <thead><tr><th>Piece</th><th>Choice</th><th>Why</th></tr></thead>
+        <tbody>
+          <tr><td>Language</td><td>TypeScript strict ESM on Node 24.12+</td><td>No build step: Node strips types, so no compiled output, bundler or <code>dist/</code>.</td></tr>
+          <tr><td>Layout</td><td>npm workspaces, <code>@app/…</code> packages</td><td>Logic in packages; thin services.</td></tr>
+          <tr><td>Database</td><td>PostgreSQL 16, raw <code>pg</code>, plain SQL migrations</td><td>Stand-in for Aurora. Raw SQL keeps the load-bearing <code>FOR UPDATE</code> under SERIALIZABLE visible (D2: replaces Prisma).</td></tr>
+          <tr><td>HTTP</td><td>Fastify 5, deliberately thin</td><td>Type stripping forbids the decorators NestJS relies on (D1).</td></tr>
+          <tr><td>Sagas</td><td>Code orchestrator, state in PostgreSQL</td><td>One place knows each transfer's state, testable offline (D3: replaces Step Functions).</td></tr>
+          <tr><td>AWS</td><td>SDK v3: DynamoDB, EventBridge, SQS, S3, KMS, Secrets Manager</td><td>Real SDK calls everywhere; LocalStack locally. <code>AWS_ENDPOINT_URL</code> is the only local/cloud switch.</td></tr>
+          <tr><td>Cache</td><td>Redis 7</td><td>Risk counters inside the 50 ms budget; balance cache.</td></tr>
+          <tr><td>Search</td><td>OpenSearch 2 over <code>fetch</code></td><td>History search; a client library would only wrap JSON over HTTP.</td></tr>
+          <tr><td>Quality</td><td>Vitest 3, ESLint 9</td><td>Live-stack integration tests; lint bans <code>isLocal</code> and <code>NODE_ENV</code> branching.</td></tr>
+          <tr><td>Topology</td><td>One PostgreSQL container</td><td>Aurora Global and Multi-AZ are deployment, not code (D4, X7).</td></tr>
+        </tbody>
+      </table>
+      <p>The manifest also fixes ten non-negotiable rules for every split: money is integer cents in one <code>Money</code> type; entries are immutable and each <code>ref_id</code> sums to zero, both enforced by the database; locks are sorted and tested with concurrent calls; the balance cache is written in the same transaction; events leave only through <code>enqueueEvent(tx)</code> and consumers deduplicate; every money POST is idempotent; no card number exists in the schema, proven by a test; <code>AWS_ENDPOINT_URL</code> is the only switch; and work is test-first, with integration tests against the real stack.</p>
+    </section>
+
+    <!-- 14 ================================================================= -->
+    <section id="glossary">
+      <h2>14. Glossary</h2>
+      <p class="src">Sources: the sections above; <code>requirements.md</code>.</p>
+      <ul>
+        <li><strong>ACH</strong>: Automated Clearing House, the US bank transfer network; its files use the NACHA format.</li>
+        <li><strong>AML</strong>: anti-money-laundering controls.</li>
+        <li><strong>Available balance</strong>: what a customer can spend now, <code>balance_cents + min(pending_cents, 0)</code>.</li>
+        <li><strong>Break</strong>: a reconciliation difference that a person must resolve.</li>
+        <li><strong>Chargeback</strong>: the card network's process for returning a disputed purchase; here filed by the platform as issuer.</li>
+        <li><strong>CIP</strong>: Customer Identification Program, the identity data collected for KYC.</li>
+        <li><strong>Clearing</strong>: the network message that fixes an authorized purchase's final amount.</li>
+        <li><strong>Custodial</strong>: the platform holds the money and records ownership in its own ledger.</li>
+        <li><strong>DLQ</strong>: dead-letter queue, where a message lands after failing too often.</li>
+        <li><strong>Double-entry</strong>: recording each movement as debits and credits that sum to zero.</li>
+        <li><strong>Drift</strong>: a difference between cached totals and the sum of entries.</li>
+        <li><strong>Four-eyes</strong>: a second, different person must approve.</li>
+        <li><strong>Hold</strong>: funds reserved by two pending legs, later settled or released.</li>
+        <li><strong>Hot account</strong>: an account whose row lock is a bottleneck; its writes go through a FIFO queue.</li>
+        <li><strong>Idempotency key</strong>: a client key that makes a retry replay the first result.</li>
+        <li><strong>Interchange</strong>: the fee a card issuer earns on each purchase.</li>
+        <li><strong>KYB, KYC</strong>: Know Your Business and Know Your Customer identity checks.</li>
+        <li><strong>Leg</strong>: one ledger entry row: one account, one direction, one amount.</li>
+        <li><strong>LocalStack</strong>: a local emulator of AWS services.</li>
+        <li><strong>MCC</strong>: Merchant Category Code, the network's code for a type of business.</li>
+        <li><strong>Outbox</strong>: events written in the data's transaction and published afterwards.</li>
+        <li><strong>PAN</strong>: primary account number, the full card number. Never stored.</li>
+        <li><strong>PCI-DSS, SAQ-A</strong>: the card-data standard and its smallest self-assessment scope.</li>
+        <li><strong>Posting</strong>: all legs sharing one <code>ref_id</code>; they sum to zero.</li>
+        <li><strong>Rail</strong>: an external payment network: bank ACH, card network or card-issuing processor.</li>
+        <li><strong>Representment</strong>: a merchant's claim to win back a chargeback.</li>
+        <li><strong>Saga</strong>: a multi-step process across systems in which every step has an undo, called a compensation.</li>
+        <li><strong>SAR</strong>: suspicious activity report, a regulatory filing (out of scope).</li>
+        <li><strong>SERIALIZABLE</strong>: PostgreSQL's strictest isolation; transactions act as if run one at a time.</li>
+        <li><strong>SKIP LOCKED</strong>: a locking option that lets workers claim different rows without waiting.</li>
+        <li><strong>SLI, SLO</strong>: a service level indicator (what is measured) and objective (the target).</li>
+        <li><strong>Step-up</strong>: a risk state that blocks money movement until an extra check passes.</li>
+        <li><strong>Suspense</strong>: an internal account for amounts not yet assigned, such as shortfalls.</li>
+        <li><strong>TxInDoubt</strong>: the error raised when a commit's outcome is unknown.</li>
+      </ul>
+    </section>
+  </main>
+</div>
+
+<footer class="site">Digital Wallet guide · generated from the code on <code>main</code> · <a href="index.html">Back to the start</a></footer>
+<script src="assets/guide.js"></script>
+</body>
+</html>

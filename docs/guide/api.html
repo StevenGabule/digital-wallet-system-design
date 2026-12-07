@@ -1,0 +1,638 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API basics — Digital Wallet guide</title>
+<link rel="stylesheet" href="assets/guide.css">
+</head>
+<body>
+<header class="site">
+  <a class="brand" href="index.html">Digital Wallet guide</a>
+  <nav>
+    <a href="index.html">Start here</a>
+    <a href="docker.html">Docker</a>
+    <a href="setup.html">Setup &amp; config</a>
+    <a href="api.html">API basics</a>
+    <a href="routes-wallet.html">Wallet routes</a>
+    <a href="routes-operations.html">Cards &amp; ops routes</a>
+    <a href="testing.html">Testing</a>
+    <a href="packages.html">Packages</a>
+    <a href="digital-wallet-overview.pdf">Overview (PDF)</a>
+  </nav>
+</header>
+
+<div class="layout">
+  <aside class="toc">
+    <h2>On this page</h2>
+    <ol>
+      <li><a href="#services">Services and ports</a></li>
+      <li><a href="#auth">Authentication</a>
+        <ol><li><a href="#token">The token</a></li><li><a href="#principals">Principals</a></li><li><a href="#scopes">Scopes</a></li><li><a href="#access-checks">How routes check access</a></li></ol>
+      </li>
+      <li><a href="#dev-token">Minting a development token</a></li>
+      <li><a href="#idempotency">Idempotency</a>
+        <ol><li><a href="#idempotent-routes">Which routes</a></li><li><a href="#idempotency-key">The key</a></li><li><a href="#idempotency-repeats">What a repeat gets</a></li><li><a href="#idempotency-storage">What is stored</a></li></ol>
+      </li>
+      <li><a href="#errors">Errors</a>
+        <ol><li><a href="#error-envelope">The error envelope</a></li><li><a href="#error-codes">Common codes</a></li></ol>
+      </li>
+      <li><a href="#degraded-mode">Degraded mode</a></li>
+      <li><a href="#headers">Headers and tracing</a>
+        <ol><li><a href="#request-headers">Request headers</a></li><li><a href="#response-headers">Response headers</a></li><li><a href="#tracing">Correlation and tracing</a></li></ol>
+      </li>
+      <li><a href="#rate-limiting">Rate limiting</a></li>
+      <li><a href="#conventions">Conventions</a>
+        <ol><li><a href="#money">Money</a></li><li><a href="#ids">Ids</a></li><li><a href="#timestamps">Timestamps and dates</a></li></ol>
+      </li>
+      <li><a href="#walkthrough">Walkthrough: your first calls</a>
+        <ol><li><a href="#walkthrough-troubleshooting">If a step fails</a></li></ol>
+      </li>
+    </ol>
+  </aside>
+
+  <main>
+<h1>API basics</h1>
+<p class="lede">How to call the Digital Wallet API by hand: which service answers, how tokens and scopes work, how to mint a development token, idempotency keys, the error format, degraded mode, headers, data conventions, and a worked curl session. Every route is described in detail on <a href="routes-wallet.html">Wallet routes</a> and <a href="routes-operations.html">Cards &amp; ops routes</a>.</p>
+<section id="services">
+<h2>Services and ports</h2>
+<p>The API is not one process. Seven services answer HTTP, and each one owns a set of paths. Six more are background workers with no HTTP port. Every service is started from the repository root.</p>
+<table>
+<thead><tr><th>Service</th><th>Start it with</th><th>Paths it serves</th><th>Probes and edge checks</th></tr></thead>
+<tbody>
+<tr><td><code>api</code></td><td><code>npm run start:api</code></td><td><code>POST /v1/users</code>, <code>/v1/kyc/…</code>, <code>/v1/topups</code>, <code>/v1/withdrawals</code>, <code>/v1/requests</code>, <code>/v1/bill-splits</code>, <code>/v1/merchants</code>, <code>/v1/payment-intents</code>, <code>/v1/payments</code>, <code>/v1/refunds</code>, <code>/v1/wallet-qr</code>, <code>/v1/payouts</code>, <code>/v1/hot-writes</code>, <code>/v1/admin/hot-accounts</code>, <code>/v1/cards</code>, and the webhooks <code>/webhooks/ach-settlement</code>, <code>/webhooks/card-network</code> and <code>/webhooks/card-issuing</code></td><td><code>/healthz</code>, <code>/livez</code>, <code>/readyz</code> (Postgres, DynamoDB). Degraded-mode check.</td></tr>
+<tr><td><code>ledger</code></td><td><code>npm run start:ledger</code></td><td><code>POST /v1/transfers</code>, <code>GET /v1/transfers/:id</code>, <code>GET /v1/wallets/me</code></td><td><code>/healthz</code>, <code>/livez</code>, <code>/readyz</code> (Postgres, DynamoDB, Redis). Degraded-mode check.</td></tr>
+<tr><td><code>funding-sources</code></td><td><code>npm run start:funding-sources</code></td><td><code>/v1/funding-sources</code></td><td><code>/healthz</code> only.</td></tr>
+<tr><td><code>read-api</code></td><td><code>node --env-file=.env services/read-api/src/main.ts</code></td><td><code>/v1/wallets/me/transactions</code>, <code>/v1/statements</code>, <code>/v1/notifications</code></td><td><code>/healthz</code> only. OpenSearch must be up when it starts.</td></tr>
+<tr><td><code>support</code></td><td><code>node --env-file=.env services/support/src/main.ts</code></td><td><code>/support/…</code> and the customer dispute routes <code>/v1/disputes</code></td><td><code>/healthz</code> only.</td></tr>
+<tr><td><code>reconciliation</code></td><td><code>node --env-file=.env services/reconciliation/src/main.ts</code></td><td><code>/v1/ops/reconciliation/…</code></td><td><code>/healthz</code> only.</td></tr>
+<tr><td><code>ops</code></td><td><code>npm run start:ops</code></td><td><code>/ops/…</code></td><td><code>/healthz</code>, <code>/livez</code>, <code>/readyz</code> (Postgres). Degraded-mode check.</td></tr>
+</tbody>
+</table>
+<p><code>read-api</code>, <code>support</code> and <code>reconciliation</code> have no npm script; the table shows the command a script would run. The workers are <code>hot-accounts</code>, <code>outbox-publisher</code>, <code>risk-scorer</code> and <code>saga-worker</code> (each has an <code>npm run start:…</code> script), and <code>notifier</code> and <code>read-indexer</code> (start them with <code>node --env-file=.env services/&lt;name&gt;/src/main.ts</code>). <a href="setup.html#services">Setup &amp; config</a> says what each service does and what else it needs running.</p>
+<p><code>GET /healthz</code> needs no token. It runs <code>SELECT 1</code> against Postgres and answers 200 <code>{"status":"ok"}</code>, or 503 <code>{"status":"degraded"}</code> if Postgres does not answer within one second. <code>GET /livez</code> only reports that the process runs. <code>GET /readyz</code> checks the dependencies listed above and answers 503 with <code>"status":"not_ready"</code> if one fails.</p>
+<h3>Ports</h3>
+<p>Every HTTP service reads the same <code>PORT</code> variable (default <code>3000</code>, allowed 1 to 65535) and listens on <code>0.0.0.0</code>, so it is reachable on every network interface. <code>.env.example</code> sets <code>PORT=3000</code>, so a second service started with the same file fails with <code>EADDRINUSE</code>. Give each extra service its own port on the command line; a variable set in the shell wins over the <code>.env</code> file:</p>
+<pre><code>PORT=3001 npm run start:ledger
+PORT=3002 node --env-file=.env services/read-api/src/main.ts</code></pre>
+<p>The examples in this guide use <code>http://127.0.0.1:3000</code>. Change the port to match the service you call. Request bodies are limited to <code>HTTP_BODY_LIMIT_BYTES</code> (default 1,048,576 bytes, 1 MiB).</p>
+<p class="src">Source: <code>package.json</code>, <code>services/*/src/main.ts</code>, <code>packages/config/src/env.ts</code>, <code>packages/http/src/healthz.ts</code>, <code>packages/observability/src/readiness.ts</code></p>
+</section>
+<section id="auth">
+<h2>Authentication</h2>
+<p>Almost every route needs a bearer token that names the caller and lists what the caller may do. This section explains the token, who can be a caller, the scopes, and how routes check them.</p>
+<section id="token">
+<h3>The token</h3>
+<p>A token is a JSON Web Token signed with HMAC-SHA256 (HS256). The project signs and verifies it itself with <code>node:crypto</code>; there is no JWT library and no key set. Send it on every call that needs one:</p>
+<pre><code>Authorization: Bearer &lt;token&gt;</code></pre>
+<ul>
+<li>The word <code>Bearer</code> is not case-sensitive and may be followed by one or more spaces. The token itself contains no spaces.</li>
+<li>The header part is always <code>{"alg":"HS256","typ":"JWT"}</code>. The server never reads <code>alg</code>: it always recomputes the HMAC, so a token that claims <code>alg: none</code> or another algorithm fails.</li>
+<li>The signing key is <code>AUTH_JWT_SECRET</code>, at least 32 characters. It can hold the key itself or a <code>secretsmanager://&lt;name&gt;</code> reference, which the service resolves when it starts.</li>
+<li>The issuer is <code>AUTH_ISSUER</code>, default <code>wallet-local</code>. A token from another issuer is refused.</li>
+<li>The signature must be exactly 43 base64url characters, in its one canonical spelling.</li>
+</ul>
+<table>
+<thead><tr><th>Claim</th><th>Meaning</th><th>What the server checks</th></tr></thead>
+<tbody>
+<tr><td><code>sub</code></td><td>The principal: the id the server acts for.</td><td>Must match <code>^[a-z]{2,3}_[0-9a-z]{16}$</code>.</td></tr>
+<tr><td><code>scope</code></td><td>The scopes, separated by single spaces, for example <code>wallet:read wallet:write</code>.</td><td>Optional. If present it must be a string; an empty string means no scopes.</td></tr>
+<tr><td><code>iss</code></td><td>The issuer.</td><td>Must equal <code>AUTH_ISSUER</code>.</td></tr>
+<tr><td><code>iat</code></td><td>Issued at, in Unix seconds.</td><td>Not checked.</td></tr>
+<tr><td><code>exp</code></td><td>Expiry, in Unix seconds.</td><td>Must be a number. The token is refused from 30 seconds after <code>exp</code> (an allowance for clock skew).</td></tr>
+</tbody>
+</table>
+<p><code>signToken</code> gives a token a lifetime of one hour unless the caller asks for another (<code>ttlSec</code>, at most 86400 seconds, 24 hours). It refuses a scope that is empty or contains whitespace, so a scope cannot be split in two.</p>
+<p>Every failed check gets the same answer, so a caller cannot learn which check failed: 401 <code>unauthenticated</code>, message "the request could not be authenticated", with the header <code>www-authenticate: Bearer</code>.</p>
+<div class="warn"><strong>Careful</strong><p>With no <code>Authorization</code> header, the request goes on without a principal and the route decides. But a header that is present and not of the form <code>Bearer &lt;token&gt;</code>, or a token that fails any check, is refused with 401 on <strong>every</strong> route, public ones included: <code>/healthz</code>, <code>POST /v1/users</code> and the webhooks. Leave the header out when you call a public route.</p>
+</div>
+<p class="src">Source: <code>packages/auth/src/jwt.ts</code>, <code>packages/auth/src/plugin.ts</code>, <code>packages/config/src/env.ts</code></p>
+</section>
+<section id="principals">
+<h3>Principals</h3>
+<p>The <code>sub</code> claim is the principal. Routes treat two kinds differently:</p>
+<table>
+<thead><tr><th>Kind</th><th>Token subject looks like</th><th>Where it comes from</th><th>What it can do</th></tr></thead>
+<tbody>
+<tr><td>Customer</td><td><code>usr_2xz2ybzyy1mq08m0</code></td><td><code>POST /v1/users</code> returns it as <code>userId</code>.</td><td>Customer routes act on the caller's own records: KYC, wallet, transfers, requests, funding sources, cards, disputes, and the merchant the user owns.</td></tr>
+<tr><td>Agent</td><td><code>agt_</code> plus 16 characters</td><td>No route creates agents. A token whose <code>sub</code> starts with <code>agt_</code> is an agent.</td><td>Support and finance-operations routes require an agent (see the next sections).</td></tr>
+</tbody>
+</table>
+<p>Any other <code>sub</code> that matches the pattern passes verification but owns nothing. For example, a token for a random <code>usr_</code> id that never went through <code>POST /v1/users</code> gets 404 <code>subject_not_found</code> from <code>GET /v1/kyc/status</code>.</p>
+<p>Seven routes need no token: <code>GET /healthz</code>, <code>GET /livez</code>, <code>GET /readyz</code>, <code>POST /v1/users</code>, and the provider webhooks <code>POST /webhooks/ach-settlement</code>, <code>POST /webhooks/card-network</code> and <code>POST /webhooks/card-issuing</code>. The webhooks check a signature header instead.</p>
+<p class="src">Source: <code>packages/auth/src/jwt.ts</code>, <code>packages/kyc/src/routes.ts</code>, <code>packages/money-movement/src/routes.ts</code>, <code>packages/cards/src/routes.ts</code></p>
+</section>
+<section id="scopes">
+<h3>Scopes</h3>
+<p>All scopes live in one frozen object, <code>SCOPES</code> in <code>packages/auth/src/scopes.ts</code>. Adding a scope means editing that object. There are 21; the descriptions are the code's own.</p>
+<table>
+<thead><tr><th>Scope</th><th>Description in the code</th><th>Needs an agent</th></tr></thead>
+<tbody>
+<tr><td><code>wallet:read</code></td><td>balance, history, statements, cards</td><td>No</td></tr>
+<tr><td><code>wallet:write</code></td><td>transfers, top-ups, withdrawals, payments, requests, cards</td><td>No</td></tr>
+<tr><td><code>merchant:write</code></td><td>merchant onboarding, checkout, payouts</td><td>No</td></tr>
+<tr><td><code>support:read</code></td><td>read-only support views</td><td>No. Checked by the <code>/ops</code> routes and the hot-account admin routes.</td></tr>
+<tr><td><code>support:write</code></td><td>freezes, reversals, dispute actions</td><td>No. Checked by <code>PUT /ops/mode</code> and the hot-account admin routes.</td></tr>
+<tr><td><code>risk:read</code></td><td>read-only risk views</td><td>No. Only the risk admin routes check it, and no service mounts them.</td></tr>
+<tr><td><code>risk:write</code></td><td>risk decisions and overrides</td><td>No. Same as <code>risk:read</code>.</td></tr>
+<tr><td><code>recon:read</code></td><td>read-only reconciliation views</td><td>Yes (<code>requireFinanceOps</code>)</td></tr>
+<tr><td><code>recon:write</code></td><td>reconciliation adjustments</td><td>Yes (<code>requireFinanceOps</code>)</td></tr>
+<tr><td><code>kyc:read</code></td><td>read KYC subject detail and history</td><td>No. The KYC agent routes check the scope only.</td></tr>
+<tr><td><code>kyc:review</code></td><td>vote on manual KYC/sanctions reviews</td><td>No</td></tr>
+<tr><td><code>kyc:admin</code></td><td>suspend, reinstate, reopen KYC subjects</td><td>No</td></tr>
+<tr><td><code>funding_sources:read</code></td><td>list and fetch own funding sources</td><td>No</td></tr>
+<tr><td><code>funding_sources:write</code></td><td>link, verify and unlink funding sources</td><td>No</td></tr>
+<tr><td><code>support:funding_sources:read</code></td><td>read funding sources incl unlinked, masked</td><td>No</td></tr>
+<tr><td><code>support:dispute:read</code></td><td>read disputes, evidence, transitions, as-of ledger</td><td>Yes (<code>requireAgent</code>)</td></tr>
+<tr><td><code>support:dispute:write</code></td><td>assign, transition, attach evidence, represent</td><td>Yes (<code>requireAgent</code>)</td></tr>
+<tr><td><code>support:freeze:write</code></td><td>freeze and release accounts</td><td>Yes (<code>requireAgent</code>)</td></tr>
+<tr><td><code>support:reversal:request</code></td><td>create reversal requests, list suspense</td><td>Yes (<code>requireAgent</code>)</td></tr>
+<tr><td><code>support:reversal:approve</code></td><td>approve or reject reversal requests</td><td>Yes (<code>requireAgent</code>)</td></tr>
+<tr><td><code>support:audit:read</code></td><td>read the immutable audit store</td><td>Yes (<code>requireAgent</code>)</td></tr>
+</tbody>
+</table>
+<p class="src">Source: <code>packages/auth/src/scopes.ts</code>, <code>packages/support-ops/src/routes.ts</code>, <code>packages/reconciliation/src/routes.ts</code>, <code>packages/observability/src/routes.ts</code>, <code>packages/hot-accounts/src/routes.ts</code>, <code>packages/risk/src/admin-routes.ts</code></p>
+</section>
+<section id="access-checks">
+<h3>How routes check access</h3>
+<p>The auth plugin runs on every request before the route. It verifies a token when one is sent, but it does not require one. Each route then applies one of these checks:</p>
+<table>
+<thead><tr><th>Check</th><th>Rule</th><th>Refuses with</th></tr></thead>
+<tbody>
+<tr><td><code>requireAuth</code></td><td>Any valid token. The handler limits the data to the caller. Used where no scope fits, for example <code>GET /v1/kyc/status</code>.</td><td>401 <code>unauthenticated</code> when there is no token.</td></tr>
+<tr><td><code>requireScopes(a, b, …)</code></td><td>Every listed scope must be in the token: several scopes are ANDed. Calling it with no scope throws when the routes are built, so a route cannot fall back to "any token" by mistake.</td><td>401 with no token. 403 <code>forbidden</code>, "this operation requires the scope(s): a, b", when a scope is missing. The message names what the route needs, never what the token holds.</td></tr>
+<tr><td><code>requireAgent(a, b, …)</code></td><td>Variadic like <code>requireScopes</code>: it first runs <code>requireScopes</code> with all the listed scopes (ANDed), then requires <code>sub</code> to start with <code>agt_</code>. Defined in <code>packages/support-ops/src/routes.ts</code>; used by the support routes and the card chargeback routes. Filing a card chargeback, for example, uses <code>requireAgent('support:dispute:write', 'support:reversal:request')</code>, so the agent needs both scopes.</td><td>The scope errors above, then 403 <code>forbidden_scope</code>, "not an agent principal".</td></tr>
+<tr><td><code>requireFinanceOps(scope)</code></td><td>The same two steps with one scope, for the reconciliation routes.</td><td>The scope errors above, then 403 <code>forbidden_scope</code>, "not a finance-ops principal".</td></tr>
+</tbody>
+</table>
+<p>The scope check comes first and the prefix check second, so a customer token that holds an agent scope still gets 403 <code>forbidden_scope</code>. Three merchant-payment routes, <code>GET /v1/payment-intents/:id</code>, <code>POST /v1/payment-intents/:id/confirm</code> and <code>POST /v1/payments</code>, accept any valid token up front and check the scope inside the handler.</p>
+<h4>401 or 403?</h4>
+<table>
+<thead><tr><th>Status</th><th>Code</th><th>Means</th><th>Fix</th></tr></thead>
+<tbody>
+<tr><td>401</td><td><code>unauthenticated</code></td><td>No token where one is needed, a malformed header, or a token that fails a check: bad signature, other issuer, expired, bad <code>sub</code>.</td><td>Mint a new token with the same <code>.env</code> the service runs with.</td></tr>
+<tr><td>403</td><td><code>forbidden</code></td><td>The token is valid but lacks a scope.</td><td>Mint a token with the scopes named in the message.</td></tr>
+<tr><td>403</td><td><code>forbidden_scope</code></td><td>The token and scopes are fine, but the route needs an agent and <code>sub</code> does not start with <code>agt_</code>.</td><td>Mint the token for an <code>agt_</code> id.</td></tr>
+</tbody>
+</table>
+<p>Other 403 codes are business rules, not token problems. For example, <code>kyc_required</code> means the caller's KYC is not approved. The route cards list them.</p>
+<p class="src">Source: <code>packages/auth/src/plugin.ts</code>, <code>packages/auth/src/scopes.ts</code>, <code>packages/support-ops/src/routes.ts</code>, <code>packages/reconciliation/src/routes.ts</code>, <code>packages/cards/src/chargeback-routes.ts</code>, <code>packages/merchant-payments/src/routes.ts</code></p>
+</section>
+</section>
+<section id="dev-token">
+<h2>Minting a development token</h2>
+<p>There is no login route. The only code that issues tokens is <code>signToken</code> in <code>packages/auth/src/jwt.ts</code>, and the tests reach it through <code>authHeader()</code> in <code>@app/test-support</code>. To call the API by hand, run the same function from a Node one-liner.</p>
+<ol class="steps">
+<li>
+<h3>Open a terminal in the main checkout</h3>
+<p>Run the command from the root of your main checkout: the folder that holds <code>.env</code> and <code>node_modules</code>. The one-liner loads the project's own packages (<code>@app/config</code>, <code>@app/auth</code>, <code>@app/core</code>) from there. A new git worktree has neither until you copy <code>.env</code> and run <code>npm ci</code>.</p>
+<pre><code>cd path/to/digital-wallet-system-design</code></pre>
+<p>The service you call must run with the same <code>.env</code>. The token is signed with <code>AUTH_JWT_SECRET</code> and names <code>AUTH_ISSUER</code>; a service with other values answers 401.</p>
+</li>
+<li>
+<h3>Mint the token</h3>
+<p>Set <code>USER_ID</code> to the id the token is for, then run the one-liner. The arguments after the closing quote are the subject and the scopes.</p>
+<pre><code>USER_ID=usr_2xz2ybzyy1mq08m0
+TOKEN=$(node --env-file=.env --input-type=module -e '
+const { initConfig } = await import("@app/config");
+const { signToken } = await import("@app/auth");
+const { newId } = await import("@app/core");
+await initConfig();
+const [who, ...scopes] = process.argv.slice(1);
+const userId = who?.includes("_") ? who : newId(who || "usr");
+if (!/^[a-z]{2,3}_[0-9a-z]{16}$/.test(userId)) throw new Error("not a valid user id: " + userId);
+const granted = scopes.length &gt; 0 ? scopes : ["wallet:read", "wallet:write"];
+console.error("token for " + userId + " with scopes: " + granted.join(" "));
+console.log(signToken({ userId, scopes: granted }));
+' "$USER_ID" wallet:read wallet:write)</code></pre>
+<p>Expected output:</p>
+<pre class="output"><code>token for usr_2xz2ybzyy1mq08m0 with scopes: wallet:read wallet:write</code></pre>
+<p>That line goes to stderr. Only the token goes to stdout, so <code>TOKEN=$(…)</code> captures the token and nothing else. Nothing prints the secret.</p>
+</li>
+<li>
+<h3>Look inside it</h3>
+<p>Decode the middle part to see the claims. This only reads the token; it verifies nothing.</p>
+<pre><code>node -e 'console.log(JSON.parse(Buffer.from(process.argv[1].split(".")[1], "base64url")))' "$TOKEN"</code></pre>
+<pre class="output"><code>{
+  sub: 'usr_2xz2ybzyy1mq08m0',
+  scope: 'wallet:read wallet:write',
+  iss: 'wallet-local',
+  iat: 1796638500,
+  exp: 1796642100
+}</code></pre>
+<p>Every token starts with the same header part, <code>eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9</code>, which is <code>{"alg":"HS256","typ":"JWT"}</code> in base64url.</p>
+</li>
+</ol>
+<h3>Other tokens</h3>
+<p>Change the arguments to mint other tokens. The first argument is either a full id or a prefix such as <code>usr</code> or <code>agt</code>; a prefix mints a new random id, which the stderr line shows. The rest are scopes. With no scopes, the token gets <code>wallet:read wallet:write</code>.</p>
+<table>
+<thead><tr><th>Token for</th><th>Arguments</th></tr></thead>
+<tbody>
+<tr><td>The customer in <code>USER_ID</code></td><td><code>"$USER_ID" wallet:read wallet:write</code></td></tr>
+<tr><td>A merchant owner</td><td><code>"$USER_ID" merchant:write</code></td></tr>
+<tr><td>A support agent who files disputes and chargebacks</td><td><code>agt support:dispute:read support:dispute:write support:reversal:request</code></td></tr>
+<tr><td>A second agent who approves</td><td><code>agt support:reversal:approve</code></td></tr>
+<tr><td>A finance-operations agent</td><td><code>agt recon:read recon:write</code></td></tr>
+<tr><td>An operator for the <code>/ops</code> routes (scopes only; any prefix works)</td><td><code>agt support:read support:write</code></td></tr>
+<tr><td>A KYC reviewer (scopes only)</td><td><code>agt kyc:read kyc:review</code></td></tr>
+</tbody>
+</table>
+<p>Each <code>agt</code> run mints a new agent. To act as the same agent again, pass the full id from the stderr line instead of <code>agt</code>. For a longer lifetime, change the last line of the script to <code>signToken({ userId, scopes: granted }, { ttlSec: 86400 })</code>; 86400 seconds is the maximum.</p>
+<div class="warn"><strong>Careful</strong><p>A token works like a password for its <code>sub</code> until it expires. Keep it in a shell variable. Do not paste it into tickets, chats or committed files, and do not change the script to print <code>AUTH_JWT_SECRET</code>.</p>
+<p>The one-liner works offline: it reads <code>.env</code> and signs locally, with no network or database call. The only exception is a <code>secretsmanager://</code> reference in <code>AUTH_JWT_SECRET</code>, which <code>initConfig()</code> fetches from Secrets Manager first. <code>.env.example</code> holds a literal key.</p>
+</div>
+<p class="src">Source: <code>packages/auth/src/jwt.ts</code>, <code>packages/config/src/env.ts</code>, <code>packages/core/src/ids.ts</code>, <code>packages/test-support/src/use-test-server.ts</code></p>
+</section>
+<section id="idempotency">
+<h2>Idempotency</h2>
+<p>A client cannot always tell whether a request that timed out was carried out. Money-moving routes therefore take an <code>Idempotency-Key</code> header: the first request with a key runs, and a repeat of the same request with the same key gets the first answer again instead of moving money twice.</p>
+<section id="idempotent-routes">
+<h3>Which routes</h3>
+<p>21 routes require the header. Each one has an <strong>Idempotent</strong> badge on its route card. Every other route ignores the header.</p>
+<table>
+<thead><tr><th>Service</th><th>Routes</th></tr></thead>
+<tbody>
+<tr><td><code>ledger</code></td><td><code>POST /v1/transfers</code></td></tr>
+<tr><td><code>api</code></td><td><code>POST /v1/topups</code>, <code>POST /v1/withdrawals</code>, <code>POST /v1/requests</code>, <code>POST /v1/requests/:id/accept</code>, <code>POST /v1/bill-splits</code>, <code>POST /v1/merchants</code>, <code>POST /v1/merchants/:id/kyb</code>, <code>POST /v1/payment-intents</code>, <code>POST /v1/payment-intents/:id/confirm</code>, <code>POST /v1/payment-intents/:id/capture</code>, <code>POST /v1/payment-intents/:id/cancel</code>, <code>POST /v1/payments</code>, <code>POST /v1/wallet-qr</code>, <code>POST /v1/refunds</code>, <code>POST /v1/cards</code></td></tr>
+<tr><td><code>funding-sources</code></td><td><code>POST /v1/funding-sources</code></td></tr>
+<tr><td><code>support</code></td><td><code>POST /support/disputes/:id/chargeback</code>, <code>POST /support/card-chargebacks/:id/approve</code></td></tr>
+<tr><td><code>reconciliation</code></td><td><code>POST /v1/ops/reconciliation/runs</code>, <code>POST /v1/ops/reconciliation/breaks/:id/resolve</code></td></tr>
+</tbody>
+</table>
+</section>
+<section id="idempotency-key">
+<h3>The key</h3>
+<ul>
+<li>The key is 1 to 255 printable ASCII characters (space to <code>~</code>). No header gets 400 <code>idempotency_key_required</code>. Any other character, or the header sent twice, gets 400 <code>idempotency_key_invalid</code>.</li>
+<li>Use a new random value for each operation. The tests use <code>idem_</code> followed by a UUID: <code>KEY="idem_$(node -p 'crypto.randomUUID()')"</code>.</li>
+<li>Keys belong to the caller. The server stores each one as <code>&lt;sub&gt;#&lt;key&gt;</code>, so two users never collide, even with the same key.</li>
+<li>The server keeps a key for at least 48 hours from the first attempt. The record has a 48-hour DynamoDB TTL, and DynamoDB deletes it some time after that.</li>
+<li>A request is identified by its method, its full path including the query string, and a SHA-256 hash of its body in canonical JSON (keys sorted). Reordering keys or changing whitespace does not make a different request; changing any value does.</li>
+</ul>
+</section>
+<section id="idempotency-repeats">
+<h3>What a repeat gets</h3>
+<table>
+<thead><tr><th>Situation</th><th>What the server answers</th></tr></thead>
+<tbody>
+<tr><td>First request with this key</td><td>It runs normally.</td></tr>
+<tr><td>Same key, same request, the first one has finished</td><td>The stored status and body, byte for byte, with the header <code>idempotent-replay: true</code>. The handler does not run again. The body's <code>correlationId</code> is the first request's; the <code>x-correlation-id</code> header is new.</td></tr>
+<tr><td>Same key, same request, the first one is still running</td><td>409 <code>request_still_processing</code>, "the original request is still in flight", with <code>retry-after: 1</code>.</td></tr>
+<tr><td>Same key, different body, method or path</td><td>422 <code>idempotency_key_reused_with_different_body</code>, "this Idempotency-Key was already used with a different request". The answer does not say which part differs.</td></tr>
+<tr><td>The key store (DynamoDB) cannot be reached</td><td>503 <code>idempotency_store_unavailable</code> with <code>retry-after: 1</code>. The route does not run: no work happens without a key.</td></tr>
+<tr><td>The stored record is damaged</td><td>500 <code>idempotency_record_corrupt</code>.</td></tr>
+</tbody>
+</table>
+<div class="tip"><strong>Tip</strong><p>After a timeout or a dropped connection, send the same request again with the same key. You get either the stored response or, while the first attempt is still running, a 409 with <code>retry-after: 1</code>.</p>
+</div>
+</section>
+<section id="idempotency-storage">
+<h3>What is stored, and when a key is freed</h3>
+<p>What the server does with the key depends on the first response:</p>
+<table>
+<thead><tr><th>First response</th><th>The key</th><th>A retry with the same key gets</th></tr></thead>
+<tbody>
+<tr><td>Any 2xx, including 202</td><td>Stored with the response.</td><td>The same response, replayed.</td></tr>
+<tr><td>Any 4xx except 409 and 429</td><td>Stored with the response.</td><td>The same error, replayed.</td></tr>
+<tr><td>409 or 429</td><td>Released.</td><td>A fresh run.</td></tr>
+<tr><td>503 <code>write_conflict</code> or 500 <code>tx_rolled_back</code>: the database is known to have rolled back</td><td>Released.</td><td>A fresh run. <code>write_conflict</code> comes with <code>retry-after: 1</code>.</td></tr>
+<tr><td>500 <code>tx_in_doubt</code>: the commit outcome is unknown</td><td>Kept as "in progress".</td><td>409 <code>request_still_processing</code> until the record expires. The money may have moved, so check before you act.</td></tr>
+<tr><td>Any other 5xx</td><td>Kept as "in progress".</td><td>Same as <code>tx_in_doubt</code>. The server cannot tell whether the work committed, so it never risks running it twice.</td></tr>
+<tr><td>A response body over 64 KB</td><td>Kept as "in progress".</td><td>Same as <code>tx_in_doubt</code>.</td></tr>
+</tbody>
+</table>
+<p>Errors raised before the key is claimed are never stored, so you can fix them and retry with the same key. The order on every keyed route is:</p>
+<pre class="diagram"><code>request arrives
+  │ onRequest    correlation id ─▶ token (401) ─▶ degraded mode (503; api, ledger, ops only)
+  │ body         not JSON or empty JSON (400), other content type (415), too large (413)
+  │ preHandler   scopes or agent (401, 403) ─▶ card-number guard (400) ─▶ claim the key
+  ▼ handler      the route's own work; its response is stored against the key</code></pre>
+<div class="warn"><strong>Careful</strong><p>A stored error is replayed too. If the first answer was a 4xx such as 403 <code>kyc_required</code>, fixing the cause is not enough: send the request with a new key. The old key keeps answering with the stored error.</p>
+</div>
+<p class="src">Source: <code>packages/idempotency/src/middleware.ts</code>, <code>packages/idempotency/src/store.ts</code>, <code>packages/http/src/error-handler.ts</code>, <code>packages/http/src/build-server.ts</code>, <code>packages/core/src/canonical-json.ts</code>, <code>packages/test-support/src/use-test-server.ts</code></p>
+</section>
+</section>
+<section id="errors">
+<h2>Errors</h2>
+<section id="error-envelope">
+<h3>The error envelope</h3>
+<p>Every error from every service has the same shape. An unknown path gets it too.</p>
+<pre><code>{
+  "error": {
+    "code": "forbidden",
+    "message": "this operation requires the scope(s): wallet:write",
+    "correlationId": "req_x7ce2y00c5jm4gnf"
+  }
+}</code></pre>
+<ul>
+<li><code>code</code>: a stable snake_case string. Branch on the code, never on the message.</li>
+<li><code>message</code>: a sentence for people. For <strong>every</strong> 5xx status the message is replaced by "An internal error occurred." and <code>details</code> is dropped, so internals never leak. The code is kept, so a 503 still tells you whether it was <code>service_read_only</code> or <code>write_conflict</code>.</li>
+<li><code>correlationId</code>: the request's correlation id, the same value as the <code>x-correlation-id</code> response header (except on an idempotent replay, which repeats the first body). Search the service log for it.</li>
+<li><code>details</code>: optional extra data on some 4xx errors, for example <code>{"code": "invalid_body"}</code> on a funding-source validation error.</li>
+</ul>
+</section>
+<section id="error-codes">
+<h3>Common codes</h3>
+<p>These codes can come from many routes. Each route card lists the codes that are specific to it.</p>
+<table>
+<thead><tr><th>Status</th><th>Code</th><th>When</th></tr></thead>
+<tbody>
+<tr><td>400</td><td><code>invalid_request</code></td><td>The body is not valid JSON, or is empty while declared as JSON ("the request could not be parsed"). Routes also use it when a field fails a check; the message names the field.</td></tr>
+<tr><td>400</td><td><code>idempotency_key_required</code>, <code>idempotency_key_invalid</code></td><td>See <a href="#idempotency-key">Idempotency</a>.</td></tr>
+<tr><td>400</td><td><code>pan_in_request_body</code></td><td>Routes with the card-number guard: the body or query holds a Luhn-valid run of 13 to 19 digits (spaces and dashes inside the run are ignored). The message is "a card number must never be sent to this API".</td></tr>
+<tr><td>401</td><td><code>unauthenticated</code></td><td>See <a href="#access-checks">401 or 403?</a>.</td></tr>
+<tr><td>403</td><td><code>forbidden</code>, <code>forbidden_scope</code></td><td>See <a href="#access-checks">401 or 403?</a>.</td></tr>
+<tr><td>404</td><td><code>not_found</code></td><td>No route matches the method and path ("no such route"). Routes also have their own not-found codes, such as <code>subject_not_found</code>.</td></tr>
+<tr><td>405, 406, 429</td><td><code>method_not_allowed</code>, <code>not_acceptable</code>, <code>too_many_requests</code></td><td>Fixed codes for errors raised by the web framework itself.</td></tr>
+<tr><td>409</td><td><code>request_still_processing</code></td><td>See <a href="#idempotency-repeats">Idempotency</a>.</td></tr>
+<tr><td>413</td><td><code>payload_too_large</code></td><td>The body is larger than <code>HTTP_BODY_LIMIT_BYTES</code> (default 1 MiB).</td></tr>
+<tr><td>415</td><td><code>unsupported_media_type</code></td><td>A body with a content type the server does not parse, such as the form type curl sends for <code>-d</code> without a <code>content-type</code> header.</td></tr>
+<tr><td>422</td><td><code>idempotency_key_reused_with_different_body</code></td><td>See <a href="#idempotency-repeats">Idempotency</a>.</td></tr>
+<tr><td>500</td><td><code>internal_error</code></td><td>An unexpected failure.</td></tr>
+<tr><td>500</td><td><code>tx_rolled_back</code>, <code>tx_in_doubt</code></td><td>The database transaction rolled back, or its commit outcome is unknown.</td></tr>
+<tr><td>503</td><td><code>write_conflict</code></td><td>The transaction kept conflicting with others and ran out of retries. Sent with <code>retry-after: 1</code>; retry with the same key.</td></tr>
+<tr><td>503</td><td><code>idempotency_store_unavailable</code></td><td>DynamoDB cannot be reached. Sent with <code>retry-after: 1</code>.</td></tr>
+<tr><td>503</td><td><code>service_read_only</code>, <code>service_unavailable</code>, <code>system_read_only</code></td><td>Degraded mode. See <a href="#degraded-mode">Degraded mode</a>.</td></tr>
+</tbody>
+</table>
+<p>A failed request is logged with its code and status: 4xx at <code>warn</code> level, 5xx at <code>error</code> level with the full cause. For a 5xx, the log is the only place the real reason appears.</p>
+<p class="src">Source: <code>packages/core/src/errors.ts</code>, <code>packages/http/src/error-handler.ts</code>, <code>packages/db/src/errors.ts</code>, <code>packages/rails/src/pan-guard.ts</code>, <code>packages/idempotency/src/middleware.ts</code></p>
+</section>
+</section>
+<section id="degraded-mode">
+<h2>Degraded mode</h2>
+<p>During an incident an operator can switch the whole system into a degraded mode with <code>PUT /ops/mode</code> (see <a href="routes-operations.html#degraded-mode">Cards &amp; ops routes</a>). The mode is a single row in Postgres and has three values.</p>
+<table>
+<thead><tr><th>Mode</th><th>Effect on the api, ledger and ops services</th></tr></thead>
+<tbody>
+<tr><td><code>full</code></td><td>Normal operation.</td></tr>
+<tr><td><code>read_only</code></td><td>Money-moving POSTs get 503 <code>service_read_only</code>: <code>/v1/topups</code>, <code>/v1/withdrawals</code>, <code>/v1/transfers</code>, <code>/v1/payments</code>, <code>/v1/payment-intents/:id/confirm</code>, <code>/v1/payment-intents/:id/capture</code> and <code>/v1/requests/:id/accept</code>. Reads, corrections and non-financial changes still work.</td></tr>
+<tr><td><code>outage</code></td><td>Everything except corrections gets 503 <code>service_unavailable</code>, reads included.</td></tr>
+</tbody>
+</table>
+<ul>
+<li>Corrections are never blocked: any path under <code>/support</code>, <code>/ops</code>, <code>/webhooks</code>, <code>/v1/ops</code> or <code>/v1/admin</code>, and <code>POST /v1/refunds</code>. A GET is a read unless its path is under one of those prefixes.</li>
+<li>A POST, PUT, PATCH or DELETE that matches no rule is treated as money movement, so a new route cannot slip through unclassified.</li>
+<li>The check runs when the request arrives, after the token is read but before the scope check. In <code>read_only</code>, a money-moving POST without a token gets 503, not 401.</li>
+<li>Every 5xx carries the generic message, so read the <code>code</code> to tell these apart.</li>
+<li>Each process re-reads the mode every <code>MODE_CACHE_MS</code> (default 1000 ms), so a change reaches every process within about a second. If the read fails, the process keeps the last mode it knew.</li>
+<li><code>GET /healthz</code> answers in every mode, because <code>buildServer</code> registers it outside the route plugin that carries the check. <code>/livez</code> and <code>/readyz</code> are inside it, so in <code>outage</code> they also get 503 <code>service_unavailable</code>.</li>
+</ul>
+<h3>Services without the check</h3>
+<p><code>funding-sources</code>, <code>read-api</code>, <code>support</code> and <code>reconciliation</code> do not register the mode check. Two other safeguards still apply:</p>
+<ul>
+<li><strong>The database guard.</strong> A trigger on <code>ledger_entries</code> (migration <code>0021_read_only_guard.sql</code>) refuses every new ledger entry while the mode is not <code>full</code>, unless the entry reverses an earlier one (<code>reverses_ref_id</code> is set). The database raises SQLSTATE <code>55006</code>. Code that does not translate it fails the transaction, which reaches the client as 500 <code>tx_rolled_back</code>.</li>
+<li><strong>The card code checks the mode itself.</strong> Card authorizations are declined with the reason <code>system_read_only</code>. Other card network messages get 503 <code>system_read_only</code>, so the processor sends them again later, and the card chargeback actions get the same 503.</li>
+</ul>
+<p class="src">Source: <code>packages/observability/src/mode.ts</code>, <code>packages/observability/src/api-plugin.ts</code>, <code>packages/observability/src/readiness.ts</code>, <code>packages/http/src/build-server.ts</code>, <code>infra/migrations/0021_read_only_guard.sql</code>, <code>packages/cards/src/network.ts</code>, <code>packages/cards/src/chargebacks.ts</code>, <code>packages/cards/src/types.ts</code></p>
+</section>
+<section id="headers">
+<h2>Headers and tracing</h2>
+<section id="request-headers">
+<h3>Request headers</h3>
+<table>
+<thead><tr><th>Header</th><th>When</th><th>Notes</th></tr></thead>
+<tbody>
+<tr><td><code>Authorization</code></td><td>Every route except the seven public ones</td><td><code>Bearer &lt;token&gt;</code>. See <a href="#auth">Authentication</a>.</td></tr>
+<tr><td><code>Content-Type: application/json</code></td><td>Whenever you send a body</td><td>Without it, curl's <code>-d</code> sends a form type and the server answers 415. On a POST with no body, send neither a body nor this header: an empty body declared as JSON gets 400.</td></tr>
+<tr><td><code>Idempotency-Key</code></td><td>The 21 keyed routes</td><td>See <a href="#idempotency">Idempotency</a>.</td></tr>
+<tr><td><code>X-Correlation-Id</code></td><td>Optional, any route</td><td>Your own id for the request: 1 to 64 characters from <code>A-Z</code>, <code>a-z</code>, <code>0-9</code> and <code>_ . : -</code>. A missing or invalid value is replaced with a new <code>req_</code> id.</td></tr>
+<tr><td><code>X-Device-Id</code></td><td>Optional, <code>POST /v1/transfers</code></td><td>Passed to the transfer, with the client's IP address, as the device it came from.</td></tr>
+<tr><td><code>x-rail-signature</code></td><td>The rail webhooks</td><td>See <a href="routes-wallet.html#webhook-signature">the webhook signature</a>.</td></tr>
+<tr><td><code>x-issuing-signature</code></td><td><code>POST /webhooks/card-issuing</code></td><td>See <a href="routes-operations.html#card-webhook">the card webhook</a>.</td></tr>
+</tbody>
+</table>
+</section>
+<section id="response-headers">
+<h3>Response headers</h3>
+<table>
+<thead><tr><th>Header</th><th>When</th><th>Notes</th></tr></thead>
+<tbody>
+<tr><td><code>x-correlation-id</code></td><td>Every response, errors included</td><td>Your correlation id if it was valid, otherwise a new <code>req_…</code> id.</td></tr>
+<tr><td><code>idempotent-replay: true</code></td><td>A replayed response</td><td>See <a href="#idempotency-repeats">Idempotency</a>.</td></tr>
+<tr><td><code>retry-after: 1</code></td><td>409 <code>request_still_processing</code>, 503 <code>idempotency_store_unavailable</code>, 503 <code>write_conflict</code></td><td>Seconds to wait before retrying.</td></tr>
+<tr><td><code>www-authenticate: Bearer</code></td><td>Every 401</td><td></td></tr>
+</tbody>
+</table>
+</section>
+<section id="tracing">
+<h3>Correlation and tracing</h3>
+<ul>
+<li>The correlation id follows the request. Every log line written for it carries <code>correlationId</code>, <code>requestId</code> and, after the token is checked, <code>principalId</code>. Every outbox event the request writes stores it in the <code>correlation_id</code> column, so it also reaches the workers.</li>
+<li>Each attempt also gets its own request id (<code>req_…</code>). It appears in the logs and in the idempotency record, not in responses.</li>
+<li>On <code>api</code>, <code>ledger</code> and <code>ops</code>, every request starts a new trace with a root span named after the method and path. The server does not read an incoming <code>traceparent</code> header and does not return one.</li>
+<li>To see the traces for a request, call <code>GET /ops/traces/:correlationId</code> on the <code>ops</code> service with a <code>support:read</code> token. See <a href="routes-operations.html">Cards &amp; ops routes</a>.</li>
+</ul>
+<p>To find a request quickly, send your own correlation id and search the log for it:</p>
+<pre><code>curl -s -D - -o /dev/null http://127.0.0.1:3000/healthz -H 'x-correlation-id: walkthrough-1'</code></pre>
+<pre class="output"><code>HTTP/1.1 200 OK
+x-correlation-id: walkthrough-1
+…</code></pre>
+</section>
+<p class="src">Source: <code>packages/http/src/request-context.ts</code>, <code>packages/http/src/error-handler.ts</code>, <code>packages/idempotency/src/middleware.ts</code>, <code>packages/ledger/src/routes.ts</code>, <code>packages/core/src/logger.ts</code>, <code>packages/outbox/src/enqueue.ts</code>, <code>packages/observability/src/api-plugin.ts</code>, <code>packages/observability/src/tracing.ts</code>, <code>packages/observability/src/routes.ts</code></p>
+</section>
+<section id="rate-limiting">
+<h2>Rate limiting</h2>
+<p>There is no request rate limiter. No service registers one, and no code counts requests per caller or per IP address. The error handler would map a 429 from the web framework to <code>too_many_requests</code>, but nothing in the code produces one.</p>
+<p>Two routes answer 429 for a business limit, not a request rate:</p>
+<ul>
+<li><code>POST /v1/kyc/subjects/:subjectId/reopen</code> (<a href="routes-wallet.html#post-v1-kyc-subjects-subjectid-reopen">route card</a>): 429 <code>too_many_kyc_attempts</code> once a subject has used its 3 verification attempts.</li>
+<li><code>POST /v1/funding-sources/:id/verify</code> (<a href="routes-wallet.html#post-v1-funding-sources-id-verify">route card</a>): 429 <code>micro_deposit_attempts_exhausted</code> on the third wrong micro-deposit guess.</li>
+</ul>
+<p>Limits on money come from the risk rules instead. Amount ceilings and velocity rules block a single movement; they do not slow the client down. A blocked transfer, top-up, withdrawal or request acceptance gets 403 with the rule's reason as its code, for example <code>velocity_exceeded</code>, or <code>risk_blocked</code> when there is no reason.</p>
+<div class="note"><strong>Note</strong><p>The design documents plan rate limits that the code does not have: <code>requirements.md</code> lists Redis for "rate limits", and <code>09-read-side/spec.md</code> lists 429 <code>rate_limited</code> for the read routes. Do not rely on them.</p>
+</div>
+<p class="src">Source: <code>packages/http/src/error-handler.ts</code>, <code>packages/kyc/src/lifecycle.ts</code>, <code>packages/rails/src/linking.ts</code>, <code>packages/risk/src/evaluator.ts</code>, <code>packages/ledger/src/errors.ts</code>, <code>requirements.md</code>, <code>09-read-side/spec.md</code></p>
+</section>
+<section id="conventions">
+<h2>Conventions</h2>
+<section id="money">
+<h3>Money</h3>
+<ul>
+<li>Amounts are whole numbers of cents, sent and returned as JSON numbers: <code>2500</code> is $25.00. Their field names end in <code>Cents</code>, for example <code>amountCents</code>, <code>totalCents</code>, <code>shareCents</code>.</li>
+<li>Never send a decimal or a string. Each route refuses them with its own code, for example 422 <code>invalid_amount</code> on money requests; the route cards list the codes.</li>
+<li>Responses that name a currency say <code>"currency": "USD"</code>.</li>
+<li>In transaction history, <code>amountCents</code> is signed. In notifications, every value in <code>data</code> is a string, amounts included.</li>
+<li>Inside the code, <code>Money</code> in <code>@app/core</code> is a branded integer with no division and no conversion from floats. A result beyond $10,000,000,000.00 in either direction is an error, never a wrap-around.</li>
+</ul>
+</section>
+<section id="ids">
+<h3>Ids</h3>
+<p>An id is a prefix, an underscore, and 16 characters of lowercase Crockford base32 (digits and letters without <code>i</code>, <code>l</code>, <code>o</code> and <code>u</code>): 80 random bits, for example <code>txn_za4sejb472b7tnsw</code>. The prefix says what the id names. The list is <code>ID_PREFIXES</code> in <code>packages/core/src/ids.ts</code>.</p>
+<table>
+<thead><tr><th>Prefix</th><th>Names</th></tr></thead>
+<tbody>
+<tr><td><code>usr</code></td><td>A user (customer).</td></tr>
+<tr><td><code>agt</code></td><td>An agent. The code never mints one; it comes from the token.</td></tr>
+<tr><td><code>acc</code></td><td>A ledger account, including wallets and merchant payout accounts.</td></tr>
+<tr><td><code>txn</code>, <code>led</code></td><td>A ledger transaction, and one entry (leg) of it.</td></tr>
+<tr><td><code>ref</code></td><td>The key a posting is recorded under; a reversal points at the <code>ref</code> it reverses.</td></tr>
+<tr><td><code>hld</code>, <code>sag</code>, <code>hw</code></td><td>A hold, a saga (a multi-step money movement such as a top-up), a queued write for a hot account.</td></tr>
+<tr><td><code>req</code></td><td>A money request. Correlation ids and request ids also use <code>req_</code>.</td></tr>
+<tr><td><code>spl</code></td><td>A bill split.</td></tr>
+<tr><td><code>fs</code></td><td>A funding source. Its id has a 26-character body.</td></tr>
+<tr><td><code>fsv</code>, <code>rop</code>, <code>sfl</code>, <code>evt</code></td><td>Rail records with 26-character bodies: a micro-deposit verification, a rail operation, a settlement file, a provider event.</td></tr>
+<tr><td><code>mer</code>, <code>pi</code>, <code>rfd</code>, <code>qrt</code>, <code>pyo</code></td><td>A merchant, a payment intent, a refund, a wallet QR token, a payout.</td></tr>
+<tr><td><code>kyd</code>, <code>kyr</code>, <code>scr</code>, <code>aml</code>, <code>kyo</code></td><td>A KYC document, a KYC review, a sanctions screening, an AML case, a beneficial owner.</td></tr>
+<tr><td><code>stm</code>, <code>rix</code></td><td>A statement job, a history reindex job.</td></tr>
+<tr><td><code>dsp</code>, <code>evd</code></td><td>A dispute, a piece of dispute evidence.</td></tr>
+<tr><td><code>rvr</code>, <code>frz</code>, <code>spn</code></td><td>A reversal request, a freeze, a suspense position.</td></tr>
+<tr><td><code>rcf</code>, <code>rcr</code>, <code>rrd</code>, <code>exp</code>, <code>brk</code>, <code>rrs</code>, <code>drf</code>, <code>dfn</code></td><td>Reconciliation: a file, a run, a record, an expectation, a break, a resolution, a drift run, a drift finding.</td></tr>
+<tr><td><code>crd</code>, <code>iau</code>, <code>ict</code>, <code>icb</code></td><td>A card, an issuing authorization, a posted card transaction, an issuer chargeback.</td></tr>
+<tr><td><code>wal</code></td><td>Registered but never minted. Wallets are <code>acc_</code> accounts.</td></tr>
+</tbody>
+</table>
+<ul>
+<li>Some identifiers do not follow this format. Outbox event ids, and so a notification's <code>eventId</code>, are UUIDs. Reconciliation settlement references are derived values, <code>rcn_</code> plus 24 hexadecimal characters.</li>
+<li>The token <code>sub</code> check is looser than this format: it allows any two- or three-letter prefix and any lowercase letter. Code that needs the strict check calls <code>isId()</code> from <code>@app/core</code>.</li>
+</ul>
+</section>
+<section id="timestamps">
+<h3>Timestamps and dates</h3>
+<ul>
+<li>Instants are ISO 8601 strings in UTC with milliseconds, as JavaScript's <code>toISOString()</code> writes them: <code>2026-12-07T10:15:00.000Z</code>. Their field names end in <code>At</code>, for example <code>createdAt</code>, <code>expiresAt</code>, <code>resolvedAt</code>.</li>
+<li>Values without a time of day are plain strings: a statement <code>period</code> is <code>YYYY-MM</code> (<code>2026-11</code>); a payout <code>batchDate</code> and a date of birth are <code>YYYY-MM-DD</code>.</li>
+<li>The token claims <code>iat</code> and <code>exp</code> are Unix seconds.</li>
+<li>JSON fields are camelCase. The exception is two agent views that return database rows unchanged, with snake_case keys such as <code>created_at</code>: the KYC subject history and the KYC review list.</li>
+</ul>
+</section>
+<p class="src">Source: <code>packages/core/src/money.ts</code>, <code>packages/core/src/ids.ts</code>, <code>packages/rails/src/ids.ts</code>, <code>infra/migrations/0001_outbox_events.sql</code>, <code>packages/requests/src/routes.ts</code>, <code>packages/kyc/src/routes.ts</code></p>
+</section>
+<section id="walkthrough">
+<h2>Walkthrough: your first calls</h2>
+<p>This session creates a customer, mints a token for it, reads its KYC status and sends one idempotent write. Every route and payload comes from the code and its integration tests. The outputs show what the code returns; ids, times and correlation ids differ on your machine.</p>
+<div class="note"><strong>Note</strong><p>The local stack must be up, migrated and bootstrapped: see <a href="setup.html#first-run">Setup &amp; config</a>. Use two terminals. The first runs the API; the second, opened at the root of the main checkout, sends the requests.</p>
+</div>
+<ol class="steps">
+<li>
+<h3>Start the API</h3>
+<p>In the first terminal:</p>
+<pre><code>npm run start:api</code></pre>
+<p>Wait for the line that says it is listening (other lines come first):</p>
+<pre class="output"><code>{"level":30,…,"port":3000,"msg":"api listening"}</code></pre>
+<p><a href="setup.html#api-walkthrough">Setup &amp; config</a> explains what happens during start-up.</p>
+</li>
+<li>
+<h3>Check its health</h3>
+<p>In the second terminal:</p>
+<pre><code>curl -i http://127.0.0.1:3000/healthz</code></pre>
+<pre class="output"><code>HTTP/1.1 200 OK
+x-correlation-id: req_…
+content-type: application/json; charset=utf-8
+…
+
+{"status":"ok"}</code></pre>
+</li>
+<li>
+<h3>Create a customer</h3>
+<p><code>POST /v1/users</code> is public, so send no token. The payload follows <code>packages/kyc/test/routes.int.test.ts</code>, with placeholder values.</p>
+<pre><code>curl -s -w '\n' http://127.0.0.1:3000/v1/users \
+  -H 'content-type: application/json' \
+  -d '{"handle":"@river_otter","phone":"+14155550123","email":"river.otter@example.com"}'</code></pre>
+<pre class="output"><code>{"userId":"usr_2xz2ybzyy1mq08m0","handle":"river_otter","kycStatus":"unverified"}</code></pre>
+<p>Keep the <code>userId</code> from your own output:</p>
+<pre><code>USER_ID=usr_2xz2ybzyy1mq08m0</code></pre>
+<p>Handle, phone and email must each be unique. To run the walkthrough again, change all three, or you get a 409 such as <code>handle_taken</code>.</p>
+</li>
+<li>
+<h3>Mint a token for it</h3>
+<p>The same one-liner as in <a href="#dev-token">Minting a development token</a>:</p>
+<pre><code>TOKEN=$(node --env-file=.env --input-type=module -e '
+const { initConfig } = await import("@app/config");
+const { signToken } = await import("@app/auth");
+const { newId } = await import("@app/core");
+await initConfig();
+const [who, ...scopes] = process.argv.slice(1);
+const userId = who?.includes("_") ? who : newId(who || "usr");
+if (!/^[a-z]{2,3}_[0-9a-z]{16}$/.test(userId)) throw new Error("not a valid user id: " + userId);
+const granted = scopes.length &gt; 0 ? scopes : ["wallet:read", "wallet:write"];
+console.error("token for " + userId + " with scopes: " + granted.join(" "));
+console.log(signToken({ userId, scopes: granted }));
+' "$USER_ID" wallet:read wallet:write)</code></pre>
+<pre class="output"><code>token for usr_2xz2ybzyy1mq08m0 with scopes: wallet:read wallet:write</code></pre>
+</li>
+<li>
+<h3>Read with the token</h3>
+<p><code>GET /v1/kyc/status</code> accepts any valid token and answers for its <code>sub</code>:</p>
+<pre><code>curl -s -w '\n' http://127.0.0.1:3000/v1/kyc/status -H "authorization: Bearer $TOKEN"</code></pre>
+<pre class="output"><code>{"subjectId":"usr_2xz2ybzyy1mq08m0","subjectType":"user","status":"unverified","canMoveFunds":false,"attempt":1,"requirements":[{"code":"cip","state":"missing"},{"code":"documents","state":"missing"}],"updatedAt":"2026-12-07T10:15:00.000Z"}</code></pre>
+<p>Without the header, the same call answers 401 <code>unauthenticated</code>.</p>
+</li>
+<li>
+<h3>Send an idempotent write</h3>
+<p><code>POST /v1/requests</code> asks another customer for money. It needs <code>wallet:write</code> and an <code>Idempotency-Key</code>. The payload follows <code>packages/requests/test/routes.int.test.ts</code>, with a placeholder handle.</p>
+<pre><code>KEY="idem_$(node -p 'crypto.randomUUID()')"
+curl -i http://127.0.0.1:3000/v1/requests \
+  -H "authorization: Bearer $TOKEN" \
+  -H "idempotency-key: $KEY" \
+  -H 'content-type: application/json' \
+  -d '{"payerHandle":"@harbor_seal","amountCents":2500,"note":"dinner"}'</code></pre>
+<pre class="output"><code>HTTP/1.1 403 Forbidden
+x-correlation-id: req_…
+content-type: application/json; charset=utf-8
+…
+
+{"error":{"code":"kyc_required","message":"we were unable to verify your identity","correlationId":"req_…"}}</code></pre>
+<p>The route ran and refused: the caller's KYC is not approved. The KYC check comes before the payer lookup, so <code>@harbor_seal</code> does not have to exist yet. A 403 is a final answer, so the server stored it against the key.</p>
+</li>
+<li>
+<h3>Send it again</h3>
+<p>Run exactly the same command again, with the same <code>$KEY</code> and the same body:</p>
+<pre><code>curl -i http://127.0.0.1:3000/v1/requests \
+  -H "authorization: Bearer $TOKEN" \
+  -H "idempotency-key: $KEY" \
+  -H 'content-type: application/json' \
+  -d '{"payerHandle":"@harbor_seal","amountCents":2500,"note":"dinner"}'</code></pre>
+<pre class="output"><code>HTTP/1.1 403 Forbidden
+x-correlation-id: req_…
+idempotent-replay: true
+…
+
+{"error":{"code":"kyc_required","message":"we were unable to verify your identity","correlationId":"req_…"}}</code></pre>
+<p>The handler did not run again. The body is the stored one, byte for byte, so its <code>correlationId</code> is the first request's, while the <code>x-correlation-id</code> header is new.</p>
+</li>
+<li>
+<h3>Change the body, keep the key</h3>
+<pre><code>curl -s -w '\n' http://127.0.0.1:3000/v1/requests \
+  -H "authorization: Bearer $TOKEN" \
+  -H "idempotency-key: $KEY" \
+  -H 'content-type: application/json' \
+  -d '{"payerHandle":"@harbor_seal","amountCents":3000,"note":"dinner"}'</code></pre>
+<pre class="output"><code>{"error":{"code":"idempotency_key_reused_with_different_body","message":"this Idempotency-Key was already used with a different request","correlationId":"req_…"}}</code></pre>
+<p>The status is 422. A key belongs to one request; a new request needs a new key.</p>
+</li>
+<li>
+<h3>What a 201 needs</h3>
+<ul>
+<li>The caller must be KYC approved: submit identity details and documents, then submit for review. With the default local provider (<code>KYC_PROVIDER</code> unset, so <code>log</code>), the verdict is an approval on the first poll, and the <code>api</code> service polls every 5 seconds. See <a href="routes-wallet.html#kyc">Sign-up and KYC</a>.</li>
+<li>The payer must exist: create a second customer the same way, with its own handle, phone and email.</li>
+<li>The payer must have a wallet. No route opens one (see the warning on <a href="routes-wallet.html#common-errors">Wallet routes</a>), so on a fresh database this route answers 404 <code>payee_not_found</code> even when the payer exists.</li>
+<li>Then send the request with a <strong>new</strong> key. The old key would replay the stored 403 for at least 48 hours.</li>
+</ul>
+<p>The 201 response is on the route card for <code>POST /v1/requests</code> on <a href="routes-wallet.html#post-v1-requests">Wallet routes</a>.</p>
+</li>
+</ol>
+<section id="walkthrough-troubleshooting">
+<h3>If a step fails</h3>
+<table>
+<thead><tr><th>You see</th><th>Likely cause</th></tr></thead>
+<tbody>
+<tr><td><code>curl: (7) Failed to connect</code></td><td>The API is not running, or it listens on another port.</td></tr>
+<tr><td>401 <code>unauthenticated</code></td><td>The token has expired (after one hour), the API runs with a different <code>.env</code> from the one used to mint it, or the <code>Authorization</code> header is malformed.</td></tr>
+<tr><td>403 <code>forbidden</code></td><td>The token lacks the scope named in the message.</td></tr>
+<tr><td>404 <code>subject_not_found</code> from <code>GET /v1/kyc/status</code></td><td>The token's <code>sub</code> is not a user created with <code>POST /v1/users</code>.</td></tr>
+<tr><td>415 <code>unsupported_media_type</code></td><td><code>-d</code> was sent without <code>-H 'content-type: application/json'</code>.</td></tr>
+<tr><td>503 <code>idempotency_store_unavailable</code></td><td>DynamoDB (LocalStack) is down or the table is missing. Check the stack and run the bootstrap again.</td></tr>
+<tr><td>409 <code>handle_taken</code>, <code>phone_taken</code> or <code>email_taken</code></td><td>Those values were used before. Change them.</td></tr>
+</tbody>
+</table>
+</section>
+<p class="src">Source: <code>packages/kyc/src/routes.ts</code>, <code>packages/kyc/src/gate.ts</code>, <code>packages/kyc/src/errors.ts</code>, <code>packages/kyc/src/providers.ts</code>, <code>packages/requests/src/routes.ts</code>, <code>packages/requests/src/requests.ts</code>, <code>packages/requests/test/routes.int.test.ts</code>, <code>packages/idempotency/src/middleware.ts</code></p>
+</section>
+</main>
+</div>
+
+<footer class="site">Digital Wallet guide · generated from the code on <code>main</code> · <a href="index.html">Back to the start</a></footer>
+<script src="assets/guide.js"></script>
+</body>
+</html>

@@ -1,0 +1,1492 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Packages and services — Digital Wallet guide</title>
+<link rel="stylesheet" href="assets/guide.css">
+</head>
+<body>
+<header class="site">
+  <a class="brand" href="index.html">Digital Wallet guide</a>
+  <nav>
+    <a href="index.html">Start here</a>
+    <a href="docker.html">Docker</a>
+    <a href="setup.html">Setup &amp; config</a>
+    <a href="api.html">API basics</a>
+    <a href="routes-wallet.html">Wallet routes</a>
+    <a href="routes-operations.html">Cards &amp; ops routes</a>
+    <a href="testing.html">Testing</a>
+    <a href="packages.html">Packages</a>
+    <a href="digital-wallet-overview.pdf">Overview (PDF)</a>
+  </nav>
+</header>
+
+<div class="layout">
+  <aside class="toc">
+    <h2>On this page</h2>
+    <ol>
+      <li><a href="#monorepo">How the monorepo works</a>
+        <ol>
+          <li><a href="#workspaces">Workspaces and @app names</a></li>
+          <li><a href="#no-build">TypeScript with no build</a></li>
+          <li><a href="#tsconfig">TypeScript settings</a></li>
+          <li><a href="#fences">Lint and test fences</a></li>
+        </ol>
+      </li>
+      <li><a href="#words">Words you will meet</a></li>
+      <li><a href="#graph">Dependency graph</a>
+        <ol>
+          <li><a href="#graph-packages">Packages by layer</a></li>
+          <li><a href="#graph-services">Services</a></li>
+          <li><a href="#graph-gaps">Declared versus imported</a></li>
+        </ol>
+      </li>
+      <li><a href="#index">Package index</a></li>
+      <li><a href="#foundation">Foundation packages</a>
+        <ol>
+          <li><a href="#pkg-core">core</a></li>
+          <li><a href="#pkg-clock">clock</a></li>
+          <li><a href="#pkg-config">config</a></li>
+          <li><a href="#pkg-auth">auth</a></li>
+          <li><a href="#pkg-db">db</a></li>
+          <li><a href="#pkg-http">http</a></li>
+          <li><a href="#pkg-idempotency">idempotency</a></li>
+          <li><a href="#pkg-outbox">outbox</a></li>
+          <li><a href="#pkg-test-support">test-support</a></li>
+        </ol>
+      </li>
+      <li><a href="#money">Ledger and money movement</a>
+        <ol>
+          <li><a href="#pkg-ledger">ledger</a></li>
+          <li><a href="#pkg-kyc">kyc</a></li>
+          <li><a href="#pkg-risk">risk</a></li>
+          <li><a href="#pkg-rails">rails</a></li>
+          <li><a href="#pkg-money-movement">money-movement</a></li>
+          <li><a href="#pkg-merchant-payments">merchant-payments</a></li>
+          <li><a href="#pkg-requests">requests</a></li>
+          <li><a href="#pkg-hot-accounts">hot-accounts</a></li>
+          <li><a href="#pkg-cards">cards</a></li>
+        </ol>
+      </li>
+      <li><a href="#ops-packages">Read side, support and operations</a>
+        <ol>
+          <li><a href="#pkg-history">history</a></li>
+          <li><a href="#pkg-notifications">notifications</a></li>
+          <li><a href="#pkg-statements">statements</a></li>
+          <li><a href="#pkg-support-ops">support-ops</a></li>
+          <li><a href="#pkg-reconciliation">reconciliation</a></li>
+          <li><a href="#pkg-observability">observability</a></li>
+        </ol>
+      </li>
+      <li><a href="#services">Services</a>
+        <ol>
+          <li><a href="#services-summary">At a glance</a></li>
+          <li><a href="#svc-api">api</a></li>
+          <li><a href="#svc-ledger">ledger</a></li>
+          <li><a href="#svc-funding-sources">funding-sources</a></li>
+          <li><a href="#svc-saga-worker">saga-worker</a></li>
+          <li><a href="#svc-outbox-publisher">outbox-publisher</a></li>
+          <li><a href="#svc-risk-scorer">risk-scorer</a></li>
+          <li><a href="#svc-hot-accounts">hot-accounts</a></li>
+          <li><a href="#svc-ops">ops</a></li>
+          <li><a href="#svc-read-api">read-api</a></li>
+          <li><a href="#svc-read-indexer">read-indexer</a></li>
+          <li><a href="#svc-notifier">notifier</a></li>
+          <li><a href="#svc-support">support</a></li>
+          <li><a href="#svc-reconciliation">reconciliation</a></li>
+        </ol>
+      </li>
+      <li><a href="#third-party">Third-party libraries</a></li>
+    </ol>
+  </aside>
+
+  <main>
+    <h1>Packages and services</h1>
+    <p class="lede">The code is split into 24 library packages and 13 runnable services. This page explains how they fit together, what each one does, and how TypeScript runs here with no build step. Every fact comes from the code on <code>main</code>.</p>
+
+    <div class="note"><strong>How to read a package section</strong><p>Each package has the same parts: a one-line purpose, a table (the split that built it, key files, main exports, what it depends on, and who depends on it), and bullets on how it works. Ten packages also have a walkthrough with real code. A <em>split</em> is one of the 16 build stages. The folders <code>01-foundation/</code> to <code>16-card-chargebacks/</code> hold each split's <code>spec.md</code> and its plan, and code comments cite them, for example "Split 10 §6.7".</p></div>
+
+    <!-- ============================================================ -->
+    <section id="monorepo">
+      <h2>How the monorepo works</h2>
+      <p>A <em>monorepo</em> keeps many packages in one repository. Here the libraries live in <code>packages/</code> and the runnable programs in <code>services/</code>. Nothing is published to a package registry and nothing is compiled. Four mechanisms make that work.</p>
+
+      <section id="workspaces">
+        <h3>npm workspaces and the <code>@app/*</code> names</h3>
+        <p>The root <code>package.json</code> declares <code>"workspaces": ["packages/*", "services/*"]</code>. Each folder under those paths is a <em>workspace</em>: a small package with its own <code>package.json</code>.</p>
+        <ul>
+          <li>The 24 folders in <code>packages/</code> are named <code>@app/&lt;folder&gt;</code>, for example <code>@app/ledger</code>. The 13 folders in <code>services/</code> are named <code>@app/service-&lt;folder&gt;</code>, for example <code>@app/service-api</code>.</li>
+          <li>A root <code>npm ci</code> installs every library into the root <code>node_modules/</code> and links each workspace there. <code>node_modules/@app/ledger</code> is a symbolic link (a pointer) to <code>packages/ledger</code>, so an import of <code>@app/ledger</code> reads the folder you are editing.</li>
+          <li>A dependency on another workspace uses the version <code>"*"</code> (any version). There is only one copy, the local folder, so the version never matters.</li>
+          <li>Every workspace is <code>"private": true</code> (npm will never publish it) and <code>"type": "module"</code> (its files are ES modules, which use <code>import</code> and <code>export</code>).</li>
+          <li>The root sets <code>"engines": { "node": "&gt;=24.12" }</code> and <code>.npmrc</code> sets <code>engine-strict=true</code>, so npm refuses to install on an older Node.</li>
+        </ul>
+        <p>A package manifest is short. This is <code>packages/ledger/package.json</code> in full:</p>
+        <pre><code>{
+  "name": "@app/ledger",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@app/auth": "*",
+    "@app/config": "*",
+    "@app/core": "*",
+    "@app/db": "*",
+    "@app/outbox": "*",
+    "@app/http": "*",
+    "@app/idempotency": "*",
+    "fastify": "^5.10.0"
+  }
+}</code></pre>
+        <p>Services have no <code>exports</code> field. Nothing imports a service; Node runs its <code>src/main.ts</code> directly.</p>
+        <p class="src">Source: <code>package.json</code>, <code>.npmrc</code>, <code>packages/ledger/package.json</code>, <code>services/*/package.json</code></p>
+      </section>
+
+      <section id="no-build">
+        <h3>How an import reaches TypeScript source with no build</h3>
+        <p>Most TypeScript projects compile <code>.ts</code> files into JavaScript in a <code>dist/</code> folder before running them. This project has no such step. Here is what happens when <code>services/ledger/src/main.ts</code> runs <code>import { ledgerRoutes } from '@app/ledger'</code>:</p>
+        <ol class="steps">
+          <li>
+            <h4>Node finds the package</h4>
+            <p>Node looks for <code>node_modules/@app/ledger</code>, walking up from the importing file to the repository root. It finds the workspace link and follows it to <code>packages/ledger</code>.</p>
+          </li>
+          <li>
+            <h4>The <code>exports</code> field names the entry file</h4>
+            <p>The package's <code>"exports": { ".": "./src/index.ts" }</code> makes its TypeScript source the entry point. No package has a <code>main</code> field or a <code>dist/</code> folder. <code>@app/rails</code> also exports two sub-paths: <code>@app/rails/sim</code> (the rail simulator) and <code>@app/rails/control</code> (a control surface for tests).</p>
+          </li>
+          <li>
+            <h4>Node strips the types and runs the file</h4>
+            <p>Node 24 can load a <code>.ts</code> file by removing the type annotations and running the JavaScript that is left. This is called <em>type stripping</em>. The start scripts pass no special flag: they are plain <code>node --env-file=.env services/&lt;name&gt;/src/main.ts</code>.</p>
+          </li>
+          <li>
+            <h4>Relative imports name the <code>.ts</code> file</h4>
+            <p>Inside a package, files import each other with the real extension, for example <code>import { writeAudit } from './audit.ts'</code>. Node does not guess file extensions for ES modules, so the extension must be written.</p>
+          </li>
+        </ol>
+        <p>Two consequences follow:</p>
+        <ul>
+          <li><strong>Type errors do not stop the code from running.</strong> Node removes types; it does not check them. <code>npm run typecheck</code> (<code>tsc --noEmit</code>) is the type check, and it is the first step of <code>npm run verify</code>.</li>
+          <li><strong>Only "erasable" TypeScript is allowed.</strong> Syntax that needs generated JavaScript, such as <code>enum</code>, cannot simply be stripped. That is why <code>SCOPES</code> in <code>@app/auth</code> is a frozen object, not an enum.</li>
+        </ul>
+        <p><code>npm run smoke</code> proves the whole chain in one line: <code>node --input-type=module -e "await import('@app/core')"</code>. If the workspace links or the <code>exports</code> field were broken, this import would fail.</p>
+        <div class="note"><strong>Note</strong><p>Because Node resolves a bare import by walking up to the root <code>node_modules/</code>, a workspace can import a library it never declared and it still works. A few packages do this today; see <a href="#graph-gaps">Declared versus imported</a>.</p></div>
+        <p class="src">Source: <code>packages/*/package.json</code>, <code>package.json</code> (scripts), <code>packages/auth/src/scopes.ts</code></p>
+      </section>
+
+      <section id="tsconfig">
+        <h3>The TypeScript settings that make it work</h3>
+        <p><code>tsconfig.base.json</code> holds the compiler options. <code>tsconfig.json</code> extends it and includes <code>packages/*/src</code>, <code>packages/*/test</code>, <code>services/*/src</code>, <code>services/*/test</code>, <code>infra/</code>, <code>test/</code> and <code>vitest.config.ts</code>, so one <code>tsc</code> run checks the whole repository.</p>
+        <table>
+          <thead><tr><th>Setting</th><th>What it does here</th></tr></thead>
+          <tbody>
+            <tr><td><code>"noEmit": true</code></td><td>The compiler checks types and writes no files. Node runs the source.</td></tr>
+            <tr><td><code>"module": "nodenext"</code>, <code>"moduleResolution": "nodenext"</code></td><td>The compiler resolves imports the way Node does, including each package's <code>exports</code> field. If <code>tsc</code> can find an import, Node can too.</td></tr>
+            <tr><td><code>"allowImportingTsExtensions": true</code></td><td>Allows <code>import … from './file.ts'</code>. TypeScript permits this only when it emits nothing.</td></tr>
+            <tr><td><code>"erasableSyntaxOnly": true</code></td><td>Rejects syntax that type stripping cannot remove, such as <code>enum</code>, a <code>namespace</code> with runtime code, and constructor parameter properties.</td></tr>
+            <tr><td><code>"verbatimModuleSyntax": true</code></td><td>An import used only for types must be written <code>import type</code>. After stripping, Node would otherwise try to import a name that does not exist at run time.</td></tr>
+            <tr><td><code>"target": "esnext"</code>, <code>"lib": ["esnext"]</code></td><td>No down-levelling. The code uses current JavaScript, which Node 24 runs as is.</td></tr>
+            <tr><td><code>"strict": true</code></td><td>All of TypeScript's strict checks, including strict null checks and no implicit <code>any</code>.</td></tr>
+            <tr><td><code>"noUncheckedIndexedAccess": true</code></td><td>Reading <code>array[i]</code> or <code>record[key]</code> gives <code>T | undefined</code>, so a missing element must be handled.</td></tr>
+            <tr><td><code>"exactOptionalPropertyTypes": true</code></td><td>An optional property may be absent, but it may not be set to <code>undefined</code> unless its type allows it. The code uses conditional spreads such as <code>...(endpoint !== undefined ? { endpoint, … } : {})</code>.</td></tr>
+            <tr><td><code>"skipLibCheck": true</code>, <code>"forceConsistentCasingInFileNames": true</code></td><td>Skip checking third-party type files. Reject an import whose letter case differs from the file name.</td></tr>
+          </tbody>
+        </table>
+        <p class="src">Source: <code>tsconfig.base.json</code>, <code>tsconfig.json</code>, <code>packages/config/src/aws.ts</code></p>
+      </section>
+
+      <section id="fences">
+        <h3>Lint and test fences</h3>
+        <p>A <em>fence</em> is a rule that turns a design mistake into a failed build, instead of relying on a reviewer to spot it. ESLint, a static code checker, runs with <code>npm run lint</code> and enforces four fences from <code>eslint.config.js</code>. Tests enforce more.</p>
+        <table>
+          <thead><tr><th>Fence</th><th>What it blocks</th><th>Where</th><th>What it protects</th></tr></thead>
+          <tbody>
+            <tr>
+              <td>One reader of <code>process.env</code></td>
+              <td>Any use of <code>process.env</code>, importing <code>process</code> or <code>node:process</code>, and destructuring from <code>process</code>. The message reads "process.env is read in exactly one place: packages/config/src/env.ts. Use @app/config."</td>
+              <td>All <code>.ts</code> and <code>.js</code> files, except <code>packages/config/src/env.ts</code>, tests, <code>infra/</code> and <code>vitest.config.ts</code></td>
+              <td>Configuration is parsed, checked and frozen once, at start-up. A missing or malformed variable stops the process at boot, not in the middle of a payment.</td>
+            </tr>
+            <tr>
+              <td>No environment flags</td>
+              <td>The identifiers <code>NODE_ENV</code>, <code>isLocal</code>, <code>IS_LOCAL</code>, <code>isProduction</code>, <code>isTest</code> and <code>LOCALSTACK</code>. The message reads "AWS_ENDPOINT_URL is the only local/cloud switch".</td>
+              <td>Everywhere, tests included</td>
+              <td>Local and cloud run the same code. The only difference is the AWS endpoint, applied in one file, <code>packages/config/src/aws.ts</code>.</td>
+            </tr>
+            <tr>
+              <td>No test seams in production code</td>
+              <td>Importing <code>setPoolOverride</code> from <code>@app/db</code>, <code>setPublisher</code> from <code>@app/outbox</code>, or anything from <code>@app/test-support</code>.</td>
+              <td><code>packages/**</code> and <code>services/**</code>, except tests</td>
+              <td><code>setPoolOverride</code> points the database pool at a test schema and <code>setPublisher</code> replaces the event publisher. Neither may run in a real process.</td>
+            </tr>
+            <tr>
+              <td>Ledger-blind notifications</td>
+              <td>Importing <code>@app/ledger</code> or <code>@app/ledger/*</code>. The message reads "the notifications tier is ledger-blind".</td>
+              <td><code>packages/notifications/src</code> and <code>services/notifier/src</code></td>
+              <td>The notifier is meant to connect as <code>notifier_rw</code>, a database role (a Postgres login with its own permissions) that has no grant on any ledger table. The rule keeps the code consistent with the grant.</td>
+            </tr>
+          </tbody>
+        </table>
+        <p>Two tests stand behind the lint rules:</p>
+        <ul>
+          <li><strong><code>packages/config/test/aws-endpoint-url-only.test.ts</code></strong> scans every <code>src</code> folder for strings such as <code>NODE_ENV</code>, <code>localhost:4566</code> and <code>amazonaws.com</code>. It fails on any inline <code>eslint-disable</code> of the first two fences, and it allows <code>endpointUrl</code> only inside <code>packages/config/src</code>.</li>
+          <li><strong><code>packages/observability/test/by-construction.int.test.ts</code></strong> holds the <em>ledger-write allow-list</em>. It is a test, not a lint rule. It reads every import line, and only these locations may import <code>postEntries</code>, <code>placeHold</code>, <code>settleHold</code> or <code>releaseHold</code>:
+            <ul>
+              <li>packages: ledger, merchant-payments, money-movement, reconciliation, requests, support-ops, hot-accounts, cards, observability, test-support;</li>
+              <li>services: ledger, support, saga-worker, merchant-payments, requests, reconciliation.</li>
+            </ul>
+          </li>
+        </ul>
+        <p>The same test also checks that <code>app_rw</code> holds only SELECT and INSERT on <code>ledger_entries</code>; that the four-eyes constraints exist (four-eyes means a second, different person must approve); that EventBridge <code>PutEvents</code> and SNS <code>Publish</code> appear only in outbox, test-support and config; that SQS <code>SendMessage</code> appears only in hot-accounts and test-support; that <code>panGuard</code> is mounted on the card routes; that every alarm the code raises is in the alarm catalogue with a runbook; and that sanctions screening runs before every money movement.</p>
+        <div class="note"><strong>Note</strong><p>The allow-list names <code>services/merchant-payments</code> and <code>services/requests</code>, which do not exist. Merchant payments and requests run inside the <code>api</code> service.</p></div>
+        <p class="src">Source: <code>eslint.config.js</code>, <code>packages/config/test/aws-endpoint-url-only.test.ts</code>, <code>packages/observability/test/by-construction.int.test.ts</code></p>
+      </section>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="words">
+      <h2>Words you will meet</h2>
+      <p>The package sections use these terms. Each is defined as this code uses it.</p>
+      <table>
+        <thead><tr><th>Term</th><th>Meaning</th></tr></thead>
+        <tbody>
+          <tr><td>Ledger</td><td>The permanent record of money. Every movement is a set of rows in <code>ledger_entries</code>, which is append-only and split into one partition per month. The <code>accounts</code> table caches each account's balance.</td></tr>
+          <tr><td>Double-entry</td><td>Every movement is two or more legs whose signed amounts add up to zero: money leaves one account and arrives in another. The database rejects a movement that does not balance.</td></tr>
+          <tr><td>Leg (entry)</td><td>One row in <code>ledger_entries</code>: an account, a direction (<code>debit</code> or <code>credit</code>), a positive amount in cents, and a state: <code>pending_settlement</code>, <code>settled</code> or <code>released</code>.</td></tr>
+          <tr><td><code>ref_id</code></td><td>The id that groups the legs of one movement (prefix <code>ref_</code>). Reconciliation derives its own, <code>rcn_</code> plus 24 hex characters.</td></tr>
+          <tr><td>Hold</td><td>Money set aside but not yet moved. A hold posts <code>pending_settlement</code> legs, so the available balance falls at once. Later the hold is settled (the money moves) or released (it comes back).</td></tr>
+          <tr><td>Clearing and suspense accounts</td><td>Platform accounts, not customer accounts. <code>acc_funding_clearing_usd</code> and <code>acc_payout_clearing_usd</code> stand for money in transit to or from the bank; a negative funding clearing balance is money credited to wallets that the bank has not delivered yet. <code>acc_suspense_usd</code> holds money that cannot be assigned yet, such as the part of a refund a merchant can no longer cover.</td></tr>
+          <tr><td>Database transaction</td><td>A group of SQL statements that all commit or all roll back.</td></tr>
+          <tr><td>SERIALIZABLE</td><td>The strictest Postgres isolation level. The result must equal running the transactions one at a time. When Postgres cannot promise that, it cancels one with SQLSTATE <code>40001</code> (SQLSTATE is Postgres's five-character error code), and the code retries it.</td></tr>
+          <tr><td>Row lock</td><td><code>SELECT … FOR UPDATE</code> locks the rows it reads until commit, so a second writer waits. <code>FOR NO KEY UPDATE</code> is a weaker lock that does not block inserts of rows that reference the locked row.</td></tr>
+          <tr><td>Deadlock</td><td>Two transactions each wait for a lock the other holds. Postgres cancels one with SQLSTATE <code>40P01</code>.</td></tr>
+          <tr><td><code>SKIP LOCKED</code></td><td>Makes a query skip rows another transaction has locked. It lets several workers take jobs from one table without waiting for each other.</td></tr>
+          <tr><td>Trigger, deferred constraint trigger</td><td>A database function that runs when rows are inserted, updated or deleted. A constraint trigger declared <code>DEFERRABLE INITIALLY DEFERRED</code> runs at COMMIT, after every statement of the transaction.</td></tr>
+          <tr><td><code>SECURITY DEFINER</code></td><td>A SQL function that runs with its owner's privileges, not the caller's. It lets a trigger write to a table the application role cannot touch.</td></tr>
+          <tr><td>Transactional outbox</td><td>An event is written to the <code>outbox_events</code> table in the same transaction as the change it describes. A separate publisher sends it later. So an event exists if and only if its change committed.</td></tr>
+          <tr><td>At-least-once delivery</td><td>A message can arrive more than once, but never zero times. Every consumer must recognise and ignore duplicates.</td></tr>
+          <tr><td>Idempotency key</td><td>A value the client sends in the <code>Idempotency-Key</code> header. The server runs the request once and replays the stored response to any retry with the same key, so a retry cannot pay twice.</td></tr>
+          <tr><td>Saga</td><td>A multi-step process that involves an outside system, stored in Postgres, where each step that can fail has a compensating step that undoes it.</td></tr>
+          <tr><td>Rail</td><td>An external payment network: the bank (ACH) rail or the card rail. Both are simulated locally.</td></tr>
+          <tr><td>Webhook</td><td>An HTTP request an outside system sends to report an event. Here every webhook is signed, and the signature is checked over the raw bytes.</td></tr>
+          <tr><td>KYC, KYB, sanctions screening</td><td>Know Your Customer and Know Your Business: identity checks before an account may move money. Screening checks names against sanctions lists.</td></tr>
+          <tr><td>Chargeback, representment</td><td>A card dispute handled through the card network. A chargeback pulls money back; a representment contests the chargeback.</td></tr>
+          <tr><td>Reconciliation, break</td><td>Comparing the platform's records with the settlement files from the bank or card network. A mismatch is a <em>break</em> that someone must resolve.</td></tr>
+          <tr><td>Hot account</td><td>An account written so often, for example a busy merchant, that waiting for its row lock becomes the bottleneck. Writes to it are queued and applied one at a time.</td></tr>
+          <tr><td>LocalStack</td><td>Runs AWS services locally in Docker. The code talks to it with the real AWS SDK.</td></tr>
+          <tr><td>AWS services</td><td>DynamoDB is a key-value database. EventBridge is an event bus that routes events to targets by rules. SQS is a message queue; a FIFO queue keeps order within a message group. S3 stores files. KMS manages encryption keys.</td></tr>
+          <tr><td>Correlation id</td><td>An id given to each request and carried through its logs, events, audit rows and background work, so one request's trail can be followed.</td></tr>
+          <tr><td>PAN</td><td>Primary Account Number: a full card number. The system refuses to store or accept one.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="graph">
+      <h2>Dependency graph</h2>
+      <p>The graph below is built from the <code>dependencies</code> field of every <code>package.json</code>, not from guesses. "A depends on B" means A's <code>package.json</code> lists <code>@app/B</code>.</p>
+
+      <section id="graph-packages">
+        <h3>Packages by layer</h3>
+        <p>A package's layer is the length of the longest chain of dependencies below it. Every package depends only on packages in lower layers, so there are no cycles.</p>
+        <pre class="diagram"><code> layer
+  11   observability
+  10   merchant-payments
+   9   money-movement
+   8   cards             reconciliation    requests
+   7   rails             risk
+   6   hot-accounts      kyc               support-ops
+   5   ledger            test-support
+   4   http              statements
+   3   history           idempotency       notifications     outbox
+   2   auth              db
+   1   config
+   0   clock             core
+
+   higher layers import lower layers, never the reverse</code></pre>
+        <p>The longest chain sets the twelve layers. Each arrow means "depends on":</p>
+        <pre class="diagram"><code> observability ──▶ merchant-payments ──▶ money-movement ──▶ reconciliation ──▶ rails ──▶ kyc
+                                                                                          │
+                                                                                          ▼
+   core ◀── config ◀── auth ◀── idempotency ◀── http ◀────────────────────────────── ledger</code></pre>
+        <p>Each package's direct <code>@app</code> dependencies:</p>
+        <pre class="diagram"><code> package            depends on
+ ─────────────────  ──────────────────────────────────────────────────────────────────
+ core               (none)
+ clock              (none)
+ config             core
+ auth               config  core
+ db                 config  core
+ outbox             config  core  db
+ idempotency        auth  config  core                (dev only: db  test-support)
+ history            auth  config  core  db
+ notifications      auth  config  core  db
+ http               auth  config  core  db  idempotency
+ statements         auth  config  core  db  outbox
+ ledger             auth  config  core  db  http  idempotency  outbox
+ test-support       auth  config  core  db  http  outbox
+ kyc                auth  clock  config  core  db  ledger  outbox
+ support-ops        auth  config  core  db  ledger  outbox
+ hot-accounts       auth  config  core  db  ledger  outbox
+ rails              auth  config  core  db  kyc  outbox
+ risk               auth  clock  config  core  db  ledger  outbox  support-ops
+ reconciliation     auth  config  core  db  idempotency  ledger  outbox  rails
+ cards              auth  config  core  db  idempotency  kyc  ledger  outbox  rails  support-ops
+ requests           auth  core  db  idempotency  kyc  ledger  outbox  rails
+ money-movement     auth  config  core  db  idempotency  kyc  ledger  outbox  rails  reconciliation
+ merchant-payments  auth  config  core  db  hot-accounts  idempotency  kyc  ledger
+                    money-movement  outbox  rails
+ observability      every package except idempotency and requests (21 in all)</code></pre>
+        <p class="src">Source: <code>packages/*/package.json</code></p>
+      </section>
+
+      <section id="graph-services">
+        <h3>Services</h3>
+        <p>Services sit above every package. Each one wires a set of packages together:</p>
+        <pre class="diagram"><code> service            packages it declares
+ ─────────────────  ──────────────────────────────────────────────────────────────────
+ api                cards  clock  config  core  db  hot-accounts  http  kyc
+                    merchant-payments  money-movement  observability  requests  risk
+ ledger             clock  config  core  db  hot-accounts  http  kyc  ledger
+                    observability  risk
+ funding-sources    config  core  db  http  rails
+ saga-worker        config  core  db  money-movement  rails
+ outbox-publisher   config  core  outbox
+ risk-scorer        config  core  db  risk
+ hot-accounts       config  core  db  hot-accounts  merchant-payments
+ ops                config  core  db  http  observability  outbox  support-ops
+ read-api           config  core  db  history  http  notifications  statements
+ read-indexer       config  core  db  history  statements
+ notifier           config  core  db  notifications
+ support            cards  config  core  db  http  money-movement  support-ops
+ reconciliation     config  core  db  http  rails  reconciliation</code></pre>
+        <p class="src">Source: <code>services/*/package.json</code></p>
+      </section>
+
+      <section id="graph-gaps">
+        <h3>Declared versus imported</h3>
+        <p>Comparing each <code>package.json</code> with the imports in its <code>src/</code> folder shows a few gaps. They work today only because npm puts every library in the root <code>node_modules/</code>, where any workspace can reach it.</p>
+        <table>
+          <thead><tr><th>Workspace</th><th>Gap</th></tr></thead>
+          <tbody>
+            <tr><td>hot-accounts</td><td>Imports <code>panGuard</code> from <code>@app/rails</code> (<code>src/routes.ts</code>) without declaring <code>@app/rails</code>. Declares <code>redis</code>, but reaches Redis through <code>redis()</code> from <code>@app/config</code>.</td></tr>
+            <tr><td>rails</td><td>Imports <code>idempotent</code> from <code>@app/idempotency</code> (<code>src/routes.ts</code>) without declaring it.</td></tr>
+            <tr><td>ledger</td><td>Declares <code>@app/http</code> but never imports it.</td></tr>
+            <tr><td>history, risk, support-ops</td><td>Import <code>@aws-sdk/client-eventbridge</code> to create their routing rules without declaring it. History and support-ops also import <code>@aws-sdk/client-sqs</code> without declaring it.</td></tr>
+            <tr><td>observability</td><td>Declares 21 packages, but its <code>src/</code> imports only auth, config, core, db, outbox and rails; the others serve its tests. That includes <code>@app/test-support</code> as a production dependency, although test-support calls itself dev-only. Imports <code>@aws-sdk/client-dynamodb</code>, <code>@aws-sdk/client-eventbridge</code> and types from <code>pg</code> without declaring them.</td></tr>
+            <tr><td>services/outbox-publisher</td><td>Imports <code>closePool</code> from <code>@app/db</code> without declaring it.</td></tr>
+          </tbody>
+        </table>
+        <p class="src">Source: <code>packages/*/package.json</code> compared with <code>packages/*/src/**/*.ts</code>; <code>services/outbox-publisher/src/main.ts</code></p>
+      </section>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="index">
+      <h2>Package index</h2>
+      <p>One card per package. Select a card to jump to its section.</p>
+      <p><strong>Foundation</strong></p>
+      <div class="cards">
+        <a class="card" href="#pkg-core"><h3>core</h3><p>Money as integer cents, errors, ids, request context, logging, metrics.</p></a>
+        <a class="card" href="#pkg-clock"><h3>clock</h3><p>A replaceable clock, so time-based rules can be tested.</p></a>
+        <a class="card" href="#pkg-config"><h3>config</h3><p>The only reader of the environment; AWS and Redis clients.</p></a>
+        <a class="card" href="#pkg-auth"><h3>auth</h3><p>Bearer tokens, the principal, and scope checks.</p></a>
+        <a class="card" href="#pkg-db"><h3>db</h3><p>Connection pool, transactions with retry, migrations.</p></a>
+        <a class="card" href="#pkg-http"><h3>http</h3><p>The shared Fastify server, error handler and health check.</p></a>
+        <a class="card" href="#pkg-idempotency"><h3>idempotency</h3><p>Idempotency keys stored in DynamoDB.</p></a>
+        <a class="card" href="#pkg-outbox"><h3>outbox</h3><p>Transactional outbox and the EventBridge publisher.</p></a>
+        <a class="card" href="#pkg-test-support"><h3>test-support</h3><p>Dev-only helpers: test schemas, servers and tables.</p></a>
+      </div>
+      <p><strong>Ledger and money movement</strong></p>
+      <div class="cards">
+        <a class="card" href="#pkg-ledger"><h3>ledger</h3><p>Double-entry postings, holds, accounts, P2P transfers.</p></a>
+        <a class="card" href="#pkg-kyc"><h3>kyc</h3><p>Identity checks, encrypted documents, sanctions screening.</p></a>
+        <a class="card" href="#pkg-risk"><h3>risk</h3><p>The synchronous risk gate and the asynchronous scorer.</p></a>
+        <a class="card" href="#pkg-rails"><h3>rails</h3><p>Bank and card rails, funding sources, PAN guard.</p></a>
+        <a class="card" href="#pkg-money-movement"><h3>money-movement</h3><p>Top-up, cash-out and payout sagas.</p></a>
+        <a class="card" href="#pkg-merchant-payments"><h3>merchant-payments</h3><p>Merchants, payment intents, QR, refunds, payouts.</p></a>
+        <a class="card" href="#pkg-requests"><h3>requests</h3><p>Money requests and bill splits.</p></a>
+        <a class="card" href="#pkg-hot-accounts"><h3>hot-accounts</h3><p>Queued writes for busy accounts; balance cache.</p></a>
+        <a class="card" href="#pkg-cards"><h3>cards</h3><p>Card issuing, authorizations, clearing, chargebacks.</p></a>
+      </div>
+      <p><strong>Read side, support and operations</strong></p>
+      <div class="cards">
+        <a class="card" href="#pkg-history"><h3>history</h3><p>Transaction history search on OpenSearch.</p></a>
+        <a class="card" href="#pkg-notifications"><h3>notifications</h3><p>Notification fan-out, preferences, quiet hours.</p></a>
+        <a class="card" href="#pkg-statements"><h3>statements</h3><p>Monthly CSV statements from Postgres.</p></a>
+        <a class="card" href="#pkg-support-ops"><h3>support-ops</h3><p>Disputes, reversals, freezes, support audit trail.</p></a>
+        <a class="card" href="#pkg-reconciliation"><h3>reconciliation</h3><p>Settlement files, matching, breaks, drift checks.</p></a>
+        <a class="card" href="#pkg-observability"><h3>observability</h3><p>Degradation modes, audit chain, SLIs, alarms, coverage.</p></a>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="foundation">
+      <h2>Foundation packages</h2>
+      <p>Split 01 built these. Every other package stands on them.</p>
+
+      <section id="pkg-core">
+        <h3>@app/core <span class="badge">split 01</span></h3>
+        <p><strong>Purpose:</strong> shared building blocks with no infrastructure: money, errors, ids, hashing, request context, logging and metrics.</p>
+        <table>
+          <tbody>
+            <tr><th>Built in</th><td>Split 01. Later splits added id prefixes.</td></tr>
+            <tr><th>Key files</th><td><code>money.ts</code>, <code>errors.ts</code>, <code>ids.ts</code>, <code>canonical-json.ts</code>, <code>context.ts</code>, <code>logger.ts</code>, <code>metrics.ts</code></td></tr>
+            <tr><th>Main exports</th><td><code>Money</code>, <code>MONEY_MAX</code>, <code>MoneyError</code>, <code>AppError</code>, <code>ValidationError</code>, <code>ConflictError</code>, <code>NotFoundError</code>, <code>ForbiddenError</code>, <code>UnauthenticatedError</code>, <code>toErrorBody</code>, <code>newId</code>, <code>isId</code>, <code>canonicalJson</code>, <code>bodyHash</code>, <code>sha256Hex</code>, <code>runWithContext</code>, <code>currentContext</code>, <code>correlationId</code>, <code>log</code>, <code>createLogger</code>, <code>counter</code>, <code>gauge</code>, <code>startMetricsEmitter</code></td></tr>
+            <tr><th>Depends on</th><td>No <code>@app</code> package. Library: <code>pino</code>.</td></tr>
+            <tr><th>Used by</th><td>Every other package except clock (22), and all 13 services.</td></tr>
+          </tbody>
+        </table>
+        <h4>How it works</h4>
+        <ul>
+          <li><strong>Errors.</strong> <code>AppError</code> carries a code and an HTTP status. <code>toErrorBody</code> renders the envelope <code>{ error: { code, message, correlationId, details? } }</code>. Any 5xx response shows the fixed message "An internal error occurred."</li>
+          <li><strong>Ids.</strong> <code>newId('usr')</code> returns the prefix, an underscore and 16 lowercase Crockford base32 characters (80 random bits). <code>ID_PREFIXES</code> lists every legal prefix, for example <code>usr</code>, <code>acc</code>, <code>ref</code>, <code>sag</code>, <code>crd</code>.</li>
+          <li><strong>Hashing.</strong> <code>canonicalJson</code> writes JSON with sorted keys (plain objects only, at most 64 levels deep). <code>bodyHash</code> is the SHA-256 of it; idempotency uses it to tell whether a retry has the same body.</li>
+          <li><strong>Request context.</strong> <code>runWithContext</code> and <code>enterWithContext</code> store the correlation id, request id and principal in Node's <code>AsyncLocalStorage</code>, so every function called while handling a request can read them without passing them along. Background jobs wrap each tick in <code>runWithContext</code>, because <code>enqueueEvent</code> refuses to run without a context.</li>
+          <li><strong>Logs and metrics.</strong> <code>log</code> is a <code>pino</code> JSON logger with a redaction list (<code>REDACT_PATHS</code>). Metrics are in-process counters and gauges, written as a log line every 30 seconds (<code>METRICS_INTERVAL_MS</code>) and at shutdown.</li>
+        </ul>
+        <h4>Walkthrough: money as integer cents</h4>
+        <p>A JavaScript <code>number</code> is a binary floating-point value, so <code>0.1 + 0.2</code> is not exactly <code>0.3</code>. Money here is never a fraction of a unit. It is a whole number of cents in a <em>branded</em> number type: the compiler treats <code>Money</code> as different from a plain <code>number</code>, so you cannot pass an unchecked number where money is expected.</p>
+        <pre><code>/**
+ * Money is integer cents in a branded `number`. There is deliberately no division and no
+ * `fromFloat` — those are the two doors floats walk through. Do not add them.
+ */
+declare const MoneyBrand: unique symbol;
+export type Money = number &amp; { readonly [MoneyBrand]: 'Money' };
+
+export const MONEY_MAX = 1_000_000_000_000; // $10,000,000,000.00 in cents
+export const MONEY_MIN = -1_000_000_000_000;
+…
+function check(n: number, what: string): Money {
+  if (!Number.isSafeInteger(n)) {
+    throw new MoneyError(`${what} must be an integer number of cents`);
+  }
+  if (n &lt; MONEY_MIN || n &gt; MONEY_MAX) {
+    throw new MoneyError(`${what} is out of range`);
+  }
+  return n as Money;
+}</code></pre>
+        <p>Every operation on the <code>Money</code> object goes through <code>check</code>, so an overflow throws instead of silently wrapping:</p>
+        <pre><code>  add: (a, b) =&gt; check(a + b, 'sum'),
+  sub: (a, b) =&gt; check(a - b, 'difference'),
+  neg: (a) =&gt; check(-a, 'negation'),
+  …
+  percentOfBps: (a, bps) =&gt;
+    check(Number((BigInt(a) * BigInt(requireSafeInt(bps, 'bps'))) / 10_000n), 'percentage'),</code></pre>
+        <ul>
+          <li><code>Money.parse</code> accepts only a JSON number: no strings, no <code>null</code>, no coercion. A bad amount raises <code>MoneyError</code> (code <code>money_invalid</code>, HTTP 400).</li>
+          <li><code>percentOfBps</code> takes a share in basis points (1 bp = 0.01%) with <code>BigInt</code>, truncating toward zero. <code>allocate</code> splits an amount by weights with the largest-remainder method, so the parts always add up to the whole.</li>
+          <li>Postgres stores amounts as <code>bigint</code>. The pool in <code>@app/db</code> parses <code>bigint</code> columns with a parser that throws a <code>RangeError</code> above <code>Number.MAX_SAFE_INTEGER</code>, so a value can never lose precision on its way into JavaScript.</li>
+        </ul>
+        <p class="src">Source: <code>packages/core/src/money.ts</code>, <code>packages/core/src/errors.ts</code>, <code>packages/core/src/ids.ts</code>, <code>packages/core/src/canonical-json.ts</code>, <code>packages/core/src/context.ts</code>, <code>packages/core/src/metrics.ts</code>, <code>packages/db/src/pool.ts</code></p>
+      </section>
+
+      <section id="pkg-clock">
+        <h3>@app/clock <span class="badge">split 01</span></h3>
+        <p><strong>Purpose:</strong> a replaceable clock, so code whose behaviour depends on time can be tested without waiting.</p>
+        <table>
+          <tbody>
+            <tr><th>Built in</th><td>Split 01.</td></tr>
+            <tr><th>Key files</th><td><code>index.ts</code> (the whole package)</td></tr>
+            <tr><th>Main exports</th><td><code>Clock</code> (type), <code>SystemClock</code>, <code>systemClock</code>, <code>TestClock</code></td></tr>
+            <tr><th>Depends on</th><td>Nothing.</td></tr>
+            <tr><th>Used by</th><td>Packages kyc, risk, observability. Services api and ledger.</td></tr>
+          </tbody>
+        </table>
+        <h4>How it works</h4>
+        <ul>
+          <li><code>Clock</code> is an interface with <code>now()</code> and <code>nowMs()</code>.</li>
+          <li><code>systemClock</code> reads the real time. <code>TestClock</code> starts at a fixed time and moves only when a test calls <code>advance()</code> or <code>set()</code>.</li>
+          <li>KYC (its verdict poller and document sweeper) and risk (its gate) take a <code>Clock</code> as a dependency. The api and ledger services pass <code>systemClock</code>.</li>
+          <li>The rails package has its own rail clock (<code>SystemRailClock</code> and <code>makeTestRailClock</code>), described under <a href="#pkg-rails">rails</a>.</li>
+        </ul>
+        <p class="src">Source: <code>packages/clock/src/index.ts</code>, <code>services/api/src/main.ts</code>, <code>services/ledger/src/main.ts</code></p>
+      </section>
+
+      <section id="pkg-config">
+        <h3>@app/config <span class="badge">split 01</span></h3>
+        <p><strong>Purpose:</strong> reads the environment once, validates it into a frozen object, and builds the AWS and Redis clients. It is the only code that reads <code>process.env</code>.</p>
+        <table>
+          <tbody>
+            <tr><th>Built in</th><td>Split 01. Later splits added their own sections, such as <code>kyc</code>, <code>rails</code>, <code>readSide</code>, <code>support</code>, <code>recon</code>, <code>hot</code>, <code>ops</code> and <code>cardIssuing</code>.</td></tr>
+            <tr><th>Key files</th><td><code>env.ts</code> (parsing), <code>store.ts</code> (init and access), <code>aws.ts</code> (clients)</td></tr>
+            <tr><th>Main exports</th><td><code>initConfig</code>, <code>getConfig</code>, <code>disposeConfig</code>, <code>resetConfig</code>, <code>resetConfigWith</code>, <code>ConfigError</code>, <code>isSecretRef</code>, <code>parseSecretRef</code>, <code>clientConfig</code>, <code>awsClientDefaults</code>, <code>dynamoDoc</code>, <code>eventBridge</code>, <code>kms</code>, <code>s3</code>, <code>s3ClientConfig</code>, <code>sns</code>, <code>sqs</code>, <code>redis</code>, type <code>Config</code></td></tr>
+            <tr><th>Depends on</th><td>core. Libraries: the AWS SDK clients for DynamoDB, EventBridge, KMS, S3, Secrets Manager, SNS and SQS, <code>@aws-sdk/lib-dynamodb</code>, <code>@aws-sdk/types</code>, and <code>redis</code>.</td></tr>
+            <tr><th>Used by</th><td>20 packages (all except core, clock and requests) and all 13 services.</td></tr>
+          </tbody>
+        </table>
+        <h4>How it works</h4>
+        <ul>
+          <li><code>initConfig()</code> reads <code>process.env</code> in <code>env.ts</code>, parses every variable with bounds (for example <code>PORT</code> must be 1–65535 and defaults to 3000), and stores a deep-frozen <code>Config</code>. <code>getConfig()</code> throws if it runs before <code>initConfig()</code>.</li>
+          <li>The five secrets, <code>AUTH_JWT_SECRET</code>, <code>QR_SIGNING_SECRET</code>, <code>KYC_FINGERPRINT_KEY</code>, <code>RAIL_WEBHOOK_SECRET</code> and <code>CARD_ISSUING_WEBHOOK_SECRET</code>, are required and must be at least 32 characters. Each may instead be a <code>secretsmanager://&lt;name&gt;</code> reference, which is fetched from AWS Secrets Manager at start-up. An empty variable is an error.</li>
+          <li><code>aws.ts</code> calls itself "the entire local/cloud difference in the codebase". When <code>AWS_ENDPOINT_URL</code> is set, every client points at that endpoint (LocalStack) with fixed local credentials, and S3 uses path-style addresses. When it is empty, the clients get only the region, so the SDK uses real AWS endpoints and its default credential chain (an IAM role in the cloud).</li>
+          <li>The client factories (<code>dynamoDoc()</code>, <code>eventBridge()</code>, <code>s3()</code>, <code>sqs()</code> and the others) are memoized: one client per process. <code>redis()</code> connects to <code>REDIS_URL</code> with node-redis; it is not part of the AWS switch.</li>
+          <li><code>resetConfig</code>, <code>resetConfigWith</code> and <code>disposeConfig</code> exist for tests, and test-support re-exports two of them.</li>
+        </ul>
+        <div class="tip"><strong>Tip</strong><p>The full list of variables and what they mean is on <a href="setup.html">Setup &amp; config</a>.</p></div>
+        <p class="src">Source: <code>packages/config/src/env.ts</code>, <code>packages/config/src/store.ts</code>, <code>packages/config/src/aws.ts</code>, <code>packages/config/src/index.ts</code>, <code>.env.example</code></p>
+      </section>
+
+      <section id="pkg-auth">
+        <h3>@app/auth <span class="badge">split 01</span> <span class="badge">03</span> <span class="badge">04</span> <span class="badge">10</span></h3>
+        <p><strong>Purpose:</strong> verifies bearer tokens, attaches the caller (the <em>principal</em>) to each request, and checks permission scopes.</p>
+        <table>
+          <tbody>
+            <tr><th>Built in</th><td>Split 01. Splits 03, 04 and 10 added scopes. Split 14's card routes reuse the wallet scopes.</td></tr>
+            <tr><th>Key files</th><td><code>jwt.ts</code>, <code>plugin.ts</code>, <code>scopes.ts</code></td></tr>
+            <tr><th>Main exports</th><td><code>signToken</code>, <code>verifyToken</code>, <code>authPlugin</code>, <code>requireAuth</code>, <code>requireScopes</code>, <code>SCOPES</code>, <code>AUTH_FAILURE_MESSAGE</code>, types <code>Principal</code> and <code>Scope</code></td></tr>
+            <tr><th>Depends on</th><td>config, core. Libraries: <code>fastify</code>, <code>fastify-plugin</code>.</td></tr>
+            <tr><th>Used by</th><td>18 packages (cards, history, hot-accounts, http, idempotency, kyc, ledger, merchant-payments, money-movement, notifications, observability, rails, reconciliation, requests, risk, statements, support-ops, test-support). No service declares it directly.</td></tr>
+          </tbody>
+        </table>
+        <h4>How it works</h4>
+        <ul>
+          <li>Tokens are HS256 JSON Web Tokens, signed and checked with <code>node:crypto</code>; there is no JWT library. The token header's <code>alg</code> field is never read: the HMAC signature is always recomputed and compared with <code>timingSafeEqual</code>. That closes the classic <code>alg: none</code> attack by construction.</li>
+          <li><code>verifyToken</code> checks the issuer, the expiry (with 30 seconds of clock skew) and that <code>sub</code> looks like an id (<code>/^[a-z]{2,3}_[0-9a-z]{16}$/</code>).</li>
+          <li><code>authPlugin</code> sets <code>request.principal</code> on every request, or <code>null</code> when there is no <code>Authorization</code> header. <code>requireAuth(request)</code> returns the principal or throws a 401. <code>requireScopes('a', 'b')</code> requires all listed scopes.</li>
+          <li><code>SCOPES</code> holds 21 scopes, for example <code>wallet:read</code>, <code>wallet:write</code>, <code>kyc:review</code>, <code>recon:write</code> and <code>support:reversal:approve</code>. Related powers are split so different people can hold them.</li>
+        </ul>
+        <p class="src">Source: <code>packages/auth/src/jwt.ts</code>, <code>packages/auth/src/plugin.ts</code>, <code>packages/auth/src/scopes.ts</code></p>
+      </section>
+
+      <section id="pkg-db">
+        <h3>@app/db <span class="badge">split 01</span></h3>
+        <p><strong>Purpose:</strong> the Postgres connection pool, transactions with automatic retry, and the migration runner.</p>
+        <table>
+          <tbody>
+            <tr><th>Built in</th><td>Split 01.</td></tr>
+            <tr><th>Key files</th><td><code>with-transaction.ts</code>, <code>pool.ts</code>, <code>migrate.ts</code>, <code>errors.ts</code></td></tr>
+            <tr><th>Main exports</th><td><code>withTransaction</code>, <code>query</code>, <code>getPool</code>, <code>closePool</code>, <code>setPoolOverride</code> (tests only), <code>migrate</code>, <code>TxRolledBack</code>, <code>TxInDoubt</code>, <code>SerializationFailure</code>, <code>NestedTransactionError</code>, <code>MigrationChecksumMismatch</code>, <code>isSerializationFailure</code>, <code>isConnectionError</code>, <code>PgErrorCode</code>, types <code>Tx</code>, <code>TxOptions</code>, <code>IsolationLevel</code></td></tr>
+            <tr><th>Depends on</th><td>config, core. Library: <code>pg</code>.</td></tr>
+            <tr><th>Used by</th><td>18 packages (cards, history, hot-accounts, http, kyc, ledger, merchant-payments, money-movement, notifications, observability, outbox, rails, reconciliation, requests, risk, statements, support-ops, test-support) and idempotency's tests. Every service except outbox-publisher declares it.</td></tr>
+          </tbody>
+        </table>
+        <h4>How it works</h4>
+        <ul>
+          <li><strong>Pool.</strong> One <code>pg</code> pool per process, with <code>max</code> connections (<code>DB_POOL_MAX</code>, default 20), a statement timeout and an idle-in-transaction timeout. <code>query()</code> runs a single statement outside a transaction, for reads.</li>
+          <li><strong>Transactions.</strong> <code>withTransaction(fn, { isolation: 'serializable' })</code> gives <code>fn</code> a <code>Tx</code> handle. Ledger code refuses to post with anything but a serializable <code>Tx</code>.</li>
+          <li><strong>Audit context.</strong> Right after <code>BEGIN</code>, it sets <code>wallet.correlation_id</code>, <code>wallet.request_id</code> and <code>wallet.principal_id</code> as transaction-local settings. The audit triggers read them to record who did what.</li>
+          <li><strong>Migrations.</strong> <code>migrate()</code> applies <code>infra/migrations/*.sql</code> in order (34 files, <code>0001</code> to <code>0034</code>). It takes a Postgres advisory lock so two runners cannot collide, records each file with a SHA-256 checksum in <code>schema_migrations</code>, refuses to continue if an applied file has changed, runs each file in its own transaction, and rejects files that contain their own <code>BEGIN</code> or <code>COMMIT</code>. <code>npm run db:migrate</code> calls it through <code>infra/migrate.ts</code>.</li>
+        </ul>
+        <h4>Walkthrough: <code>withTransaction</code>, retries and "commit outcome unknown"</h4>
+        <p>Each attempt takes a fresh connection, runs <code>BEGIN</code> (or <code>BEGIN ISOLATION LEVEL SERIALIZABLE</code>), runs your function, then <code>COMMIT</code>. This is the error path:</p>
+        <pre><code>    } catch (e) {
+      invalidate();
+
+      // The connection died with COMMIT in flight: the outcome is genuinely unknown. No
+      // rollback (there is nothing to talk to), no retry (it may have committed).
+      if (committing &amp;&amp; isConnectionError(e)) {
+        release(e instanceof Error ? e : new Error(String(e)));
+        throw new TxInDoubt(e);
+      }
+
+      try {
+        await client.query('ROLLBACK');
+        // A successful ROLLBACK leaves the connection reusable.
+        release();
+      } catch (rollbackError) {
+        // Only a FAILED rollback means the connection is dead; destroy it.
+        release(rollbackError instanceof Error ? rollbackError : new Error(String(rollbackError)));
+      }
+
+      // A domain error passes through untouched. …
+      if (e instanceof AppError) throw e;
+
+      // 40001 and 40P01 only — a 23505 is a real conflict, not a retryable one.
+      if (isSerializationFailure(e)) {
+        if (attempt &lt; maxRetries) {
+          // Full jitter.
+          const cap = Math.min(db.txRetryBaseMs * 2 ** (attempt - 1), db.txRetryCapMs);
+          await sleep(Math.random() * cap);
+          continue;
+        }
+        throw new SerializationFailure(maxRetries, e);
+      }
+
+      throw new TxRolledBack(e);
+    }</code></pre>
+        <p>A failure ends in one of four ways:</p>
+        <table>
+          <thead><tr><th>What happened</th><th>What the code does</th><th>Client sees</th></tr></thead>
+          <tbody>
+            <tr><td>A business rule failed (an <code>AppError</code> such as insufficient funds)</td><td>Rolls back and rethrows the error unchanged.</td><td>That error's status and code</td></tr>
+            <tr><td>Serialization failure or deadlock (<code>40001</code>, <code>40P01</code>)</td><td>Rolls back, waits a random time up to a cap that doubles each attempt (20 ms base, 500 ms ceiling, "full jitter"), and runs the whole function again. Up to <code>DB_TX_MAX_RETRIES</code> attempts (default 5).</td><td>Nothing, if a retry succeeds. Otherwise 503 <code>write_conflict</code> with <code>Retry-After: 1</code></td></tr>
+            <tr><td>Any other error</td><td>Rolls back and throws <code>TxRolledBack</code>. Nothing was written.</td><td>500 <code>tx_rolled_back</code></td></tr>
+            <tr><td>The connection died while <code>COMMIT</code> was in flight</td><td>Cannot roll back (no connection) and must not retry (it may have committed). Throws <code>TxInDoubt</code>.</td><td>500 <code>tx_in_doubt</code>. The idempotency key stays locked, so a retry is refused rather than run twice.</td></tr>
+          </tbody>
+        </table>
+        <div class="warn"><strong>Careful</strong><p>Because a transaction may run more than once, the function passed to <code>withTransaction</code> must have no side effects outside the database (no HTTP calls, no queue sends), and must not wait on an outside system while it holds locks. Nesting one <code>withTransaction</code> inside another throws <code>NestedTransactionError</code>.</p></div>
+        <p class="src">Source: <code>packages/db/src/with-transaction.ts</code>, <code>packages/db/src/errors.ts</code>, <code>packages/db/src/pool.ts</code>, <code>packages/db/src/migrate.ts</code>, <code>infra/migrate.ts</code></p>
+      </section>
+
+      <section id="pkg-http">
+        <h3>@app/http <span class="badge">split 01</span></h3>
+        <p><strong>Purpose:</strong> builds the Fastify server every HTTP service uses, with the same plugins, error envelope and health check.</p>
+        <table>
+          <tbody>
+            <tr><th>Built in</th><td>Split 01.</td></tr>
+            <tr><th>Key files</th><td><code>build-server.ts</code>, <code>request-context.ts</code>, <code>error-handler.ts</code>, <code>healthz.ts</code></td></tr>
+            <tr><th>Main exports</th><td><code>buildServer</code>, <code>requestContextPlugin</code>, <code>errorHandler</code>, <code>notFoundHandler</code>, <code>healthzRoutes</code></td></tr>
+            <tr><th>Depends on</th><td>auth, config, core, db, idempotency. Libraries: <code>fastify</code>, <code>fastify-plugin</code>.</td></tr>
+            <tr><th>Used by</th><td>Packages ledger (declared, not imported), observability, test-support. Services api, funding-sources, ledger, ops, read-api, reconciliation, support.</td></tr>
+          </tbody>
+        </table>
+        <h4>How it works</h4>
+        <ul>
+          <li><code>buildServer({ routes })</code> creates a Fastify instance with the configured body limit (1 MiB by default) and Fastify's own logger off. It registers, in order: <code>requestContextPlugin</code>, <code>authPlugin</code>, a hook that adds the principal to the request context, the idempotency decoration and its <code>onSend</code> hook, <code>/healthz</code>, your routes, then the error and not-found handlers.</li>
+          <li><code>requestContextPlugin</code> gives each request a correlation id. It accepts an incoming <code>X-Correlation-Id</code> that matches <code>/^[A-Za-z0-9_.:-]{1,64}$/</code> and echoes it back.</li>
+          <li><code>errorHandler</code> maps every error to the standard envelope, adds <code>Retry-After</code> on a serialization failure and <code>WWW-Authenticate</code> on a 401, and tells the idempotency layer whether a failed transaction is known to have rolled back.</li>
+          <li><code>/healthz</code> runs <code>SELECT 1</code> with a one-second deadline and answers 200 or 503.</li>
+          <li>Tests use the real <code>buildServer</code> through test-support's <code>useTestServer</code>, so every route test exercises the production plugin chain.</li>
+        </ul>
+        <div class="tip"><strong>Tip</strong><p>The request and error format is explained on <a href="api.html">API basics</a>.</p></div>
+        <p class="src">Source: <code>packages/http/src/build-server.ts</code>, <code>packages/http/src/request-context.ts</code>, <code>packages/http/src/error-handler.ts</code>, <code>packages/http/src/healthz.ts</code></p>
+      </section>
+
+      <section id="pkg-idempotency">
+        <h3>@app/idempotency <span class="badge">split 01</span></h3>
+        <p><strong>Purpose:</strong> makes a money request safe to retry, using idempotency keys stored in DynamoDB.</p>
+        <table>
+          <tbody>
+            <tr><th>Built in</th><td>Split 01.</td></tr>
+            <tr><th>Key files</th><td><code>middleware.ts</code>, <code>store.ts</code></td></tr>
+            <tr><th>Main exports</th><td><code>idempotent</code>, <code>idempotencyOnSend</code>, <code>setIdempotencyDisposition</code>, <code>dynamoIdempotencyStore</code>, <code>IDEMPOTENCY_TTL_SECONDS</code>, <code>IDEMPOTENCY_COMPLETION_DECORATOR</code>, types <code>IdempotencyStore</code>, <code>IdempotencyRecord</code>, <code>ClaimResult</code></td></tr>
+            <tr><th>Depends on</th><td>auth, config, core (tests also use db and test-support). Libraries: <code>@aws-sdk/client-dynamodb</code>, <code>@aws-sdk/lib-dynamodb</code>, <code>@aws-sdk/util-dynamodb</code>, <code>fastify</code>.</td></tr>
+            <tr><th>Used by</th><td>Packages cards, http, ledger, merchant-payments, money-movement, reconciliation, requests, and rails (imported, not declared). No service directly.</td></tr>
+          </tbody>
+        </table>
+        <h4>Walkthrough: the key table and a request that arrives during the first one</h4>
+        <p>A route opts in with <code>preHandler: idempotent()</code>. The key lives in the DynamoDB table <code>IdempotencyKeys</code>, which <code>npm run infra:bootstrap</code> creates. The table's key <code>pk</code> is <code>&lt;userId&gt;#&lt;Idempotency-Key&gt;</code>, so two users can never collide. Each item expires after 48 hours (<code>IDEMPOTENCY_TTL_SECONDS</code> = 172_800) through DynamoDB's time-to-live on the <code>ttl</code> attribute.</p>
+        <p>The protocol has three states: absent, <code>processing</code> and <code>completed</code>. The first request claims the key with one conditional write:</p>
+        <pre><code>        // ONE conditional write: no read-then-write window to lose.
+        await dynamoDoc().send(
+          new PutCommand({
+            TableName: table(),
+            Item: {
+              pk: r.pk,
+              status: 'processing',
+              bodyHash: r.bodyHash,
+              method: r.method,
+              path: r.path,
+              principalId: r.principalId,
+              requestId: r.requestId,
+              createdAt: r.createdAt,
+              ttl: r.createdAt + IDEMPOTENCY_TTL_SECONDS,
+            },
+            ConditionExpression: 'attribute_not_exists(pk)',
+            // The existing item arrives IN the exception — no second round trip, and the
+            // conflict branch cannot observe a different item than the one that beat it.
+            // Requires LocalStack &gt;= 4.0; it silently no-ops on 3.x.
+            ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
+          }),
+        );</code></pre>
+        <p>If the write fails, the item that won comes back inside the error, and the middleware decides:</p>
+        <table>
+          <thead><tr><th>Situation</th><th>Response</th></tr></thead>
+          <tbody>
+            <tr><td>The same key while the first request is still inside its database transaction (<code>processing</code>)</td><td>409 <code>request_still_processing</code> with <code>Retry-After: 1</code>. The retry is turned away, never raced into the ledger.</td></tr>
+            <tr><td>The same key, body and path after the first request finished (<code>completed</code>)</td><td>The stored response, byte for byte, with the header <code>idempotent-replay: true</code></td></tr>
+            <tr><td>The same key with a different body or path</td><td>422 <code>idempotency_key_reused_with_different_body</code></td></tr>
+            <tr><td>DynamoDB cannot be reached</td><td>503 <code>idempotency_store_unavailable</code>. The request is refused, not run unprotected.</td></tr>
+          </tbody>
+        </table>
+        <p>When the response is ready, <code>idempotencyOnSend</code> records the outcome. It stores 2xx and 4xx responses (except 409 and 429) up to 64 KB. It releases the key on 409, 429 and on a 5xx known to have rolled back, so a retry runs again. On <code>tx_in_doubt</code> or any 5xx it cannot classify, it keeps the key in <code>processing</code> until the 48-hour expiry: every retry gets 409, because the money may already have moved. The source comment puts it this way: "a stuck key is recoverable, a double-post is not."</p>
+        <p class="src">Source: <code>packages/idempotency/src/store.ts</code>, <code>packages/idempotency/src/middleware.ts</code>, <code>infra/bootstrap.ts</code></p>
+      </section>
+
+      <section id="pkg-outbox">
+        <h3>@app/outbox <span class="badge">split 01</span></h3>
+        <p><strong>Purpose:</strong> the transactional outbox. Events are saved in the same transaction as the change, then published to EventBridge by a separate process.</p>
+        <table>
+          <tbody>
+            <tr><th>Built in</th><td>Split 01.</td></tr>
+            <tr><th>Key files</th><td><code>enqueue.ts</code>, <code>repo.ts</code>, <code>publisher.ts</code>, <code>types.ts</code>; table <code>outbox_events</code> (migration <code>0001</code>)</td></tr>
+            <tr><th>Main exports</th><td><code>enqueueEvent</code>, <code>runPublisher</code>, <code>publisherTick</code>, <code>eventBridgePublisher</code>, <code>activePublisher</code>, <code>setPublisher</code> (tests only), <code>sampleOutboxLag</code>, <code>sweepPublished</code>, types <code>DomainEvent</code>, <code>EventPublisher</code></td></tr>
+            <tr><th>Depends on</th><td>config, core, db. Library: <code>@aws-sdk/client-eventbridge</code>.</td></tr>
+            <tr><th>Used by</th><td>14 packages (cards, hot-accounts, kyc, ledger, merchant-payments, money-movement, observability, rails, reconciliation, requests, risk, statements, support-ops, test-support). Services ops and outbox-publisher.</td></tr>
+          </tbody>
+        </table>
+        <h4>Walkthrough: the outbox and the publisher</h4>
+        <p>The problem it solves: if code commits a payment and then sends an event, a crash between the two loses the event. If it sends first, a rollback leaves an event for a payment that never happened. The outbox writes the event as a row in the same transaction:</p>
+        <pre><code>  const ctx = currentContext();
+  if (ctx === undefined) {
+    throw new ValidationError('enqueueEvent requires an ambient RequestContext');
+  }
+
+  await tx.query(
+    'INSERT INTO outbox_events (type, aggregate_id, payload, correlation_id) VALUES ($1, $2, $3::jsonb, $4)',
+    [e.type, e.aggregateId, payloadJson, ctx.correlationId],
+  );</code></pre>
+        <p><code>enqueueEvent(tx, …)</code> also checks that the type looks like <code>&lt;aggregate&gt;.&lt;verb&gt;</code> (for example <code>transfer.completed</code>) and that the payload is at most 240 KB. Each row gets a UUID <code>event_id</code> and an increasing <code>seq</code>, and a trigger makes its content columns immutable.</p>
+        <p>The publisher (<code>runPublisher</code>, run by the <a href="#svc-outbox-publisher">outbox-publisher</a> service) claims a batch in one statement:</p>
+        <pre><code>UPDATE outbox_events SET claimed_at = now(), claimed_by = $1, attempts = attempts + 1
+  WHERE event_id IN (
+    SELECT event_id FROM outbox_events
+     WHERE published_at IS NULL
+       AND attempts &lt; $2
+       AND (claimed_at IS NULL OR claimed_at &lt; now() - ($3 || ' milliseconds')::interval)
+     ORDER BY seq
+     FOR UPDATE SKIP LOCKED
+     LIMIT $4)
+  RETURNING event_id, seq, type, aggregate_id, payload, correlation_id, created_at, attempts</code></pre>
+        <ul>
+          <li><code>SKIP LOCKED</code> lets several publishers run with no coordination. A claim older than the claim timeout (30 seconds by default) becomes eligible again, so a crashed publisher's rows are picked up without a cleanup job.</li>
+          <li>The publisher sends to EventBridge first, in chunks of 10 (<code>PutEvents</code>, <code>Source: 'wallet'</code>, <code>DetailType</code> = the event type), and only then sets <code>published_at</code>. A crash in between means the event is sent again: delivery is at-least-once, and consumers deduplicate on <code>event_id</code>.</li>
+          <li>Defaults: poll every 200 ms, batches of 100, at most 10 attempts per event, published rows kept for 7 days and then swept.</li>
+          <li>Rows are claimed and published in <code>seq</code> order, but delivery order is not guaranteed.</li>
+        </ul>
+        <p class="src">Source: <code>packages/outbox/src/enqueue.ts</code>, <code>packages/outbox/src/repo.ts</code>, <code>packages/outbox/src/publisher.ts</code>, <code>infra/migrations/0001_outbox_events.sql</code>, <code>packages/config/src/env.ts</code></p>
+      </section>
+
+      <section id="pkg-test-support">
+        <h3>@app/test-support <span class="badge">split 01</span></h3>
+        <p><strong>Purpose:</strong> dev-only helpers for tests: a private database schema per suite, a real server, a private DynamoDB table, and outbox capture.</p>
+        <table>
+          <tbody>
+            <tr><th>Built in</th><td>Split 01, extended as later splits needed helpers.</td></tr>
+            <tr><th>Key files</th><td><code>use-test-schema.ts</code>, <code>use-test-server.ts</code>, <code>dynamo.ts</code>, <code>outbox.ts</code>, <code>replica.ts</code></td></tr>
+            <tr><th>Main exports</th><td><code>useTestSchema</code>, <code>useTestServer</code>, <code>authHeader</code>, <code>idempotencyHeader</code>, <code>useTestDynamoTable</code>, <code>capturingPublisher</code>, <code>drainOutbox</code>, <code>waitFor</code>, <code>asReplicaSession</code>, <code>resetConfig</code>, <code>disposeConfig</code>, type <code>TestDb</code></td></tr>
+            <tr><th>Depends on</th><td>auth, config, core, db, http, outbox. Libraries: <code>pg</code>, <code>vitest</code>, <code>@aws-sdk/client-dynamodb</code>, <code>fastify</code>.</td></tr>
+            <tr><th>Used by</th><td>130 test files across 20 packages plus <code>test/</code>. Declared only by observability (as a dependency) and idempotency (as a dev dependency); the rest resolve it from the root <code>node_modules/</code>.</td></tr>
+          </tbody>
+        </table>
+        <h4>How it works</h4>
+        <ul>
+          <li><code>useTestSchema()</code> creates a Postgres schema per suite, runs the migrations into it, points the pool at it with <code>setPoolOverride</code>, and truncates the tables between tests. Tests commit for real. There is deliberately no rolled-back outer transaction, because two connections cannot see each other's locks or rows inside one uncommitted transaction, and concurrency tests would mean nothing.</li>
+          <li><code>useTestServer(routes)</code> starts the real <code>buildServer</code>, so tests exercise the production error handler and plugin chain. <code>authHeader()</code> signs a token for a new user with <code>wallet:read</code> and <code>wallet:write</code> unless told otherwise.</li>
+          <li><code>useTestDynamoTable()</code> creates a throwaway <code>IdempotencyKeys</code>-shaped table. It deliberately duplicates <code>ensureTable</code> in <code>infra/bootstrap.ts</code>; the comment says to change both together.</li>
+          <li><code>asReplicaSession</code> runs one statement with ordinary triggers switched off for that transaction only. Tests use it to play an attacker who tampers with an audit row. The comment warns never to disable triggers on the shared <code>audit</code> schema, because that breaks every suite running in parallel.</li>
+        </ul>
+        <div class="tip"><strong>Tip</strong><p>How to run the suites, and what each kind of test needs, is on <a href="testing.html">Testing</a>.</p></div>
+        <p class="src">Source: <code>packages/test-support/src/index.ts</code>, <code>packages/test-support/src/use-test-schema.ts</code>, <code>packages/test-support/src/use-test-server.ts</code>, <code>packages/test-support/src/dynamo.ts</code>, <code>packages/test-support/src/replica.ts</code></p>
+      </section>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="money">
+      <h2>Ledger and money movement</h2>
+      <p>The ledger is the core. Everything in this group either posts to it through <code>postEntries</code> (or the hold functions), or decides whether a posting may happen.</p>
+
+      <section id="pkg-ledger">
+        <h3>@app/ledger <span class="badge">split 02</span> <span class="badge">05</span> <span class="badge">12</span> <span class="badge">14</span> <span class="badge">15</span></h3>
+        <p><strong>Purpose:</strong> the double-entry ledger: accounts, postings, holds, the chart of platform accounts, and peer-to-peer (P2P) transfers.</p>
+        <table>
+          <tbody>
+            <tr><th>Built in</th><td>Split 02. Extended by split 05 (<code>settleRef</code>, <code>releasePendingRef</code>), 12 (the hot-write seam and cached balance reads), 14 (the <code>card_settlement</code> account) and 15 (the <code>interchange_revenue</code> account).</td></tr>
+            <tr><th>Key files</th><td><code>post-entries.ts</code>, <code>holds.ts</code>, <code>settle-ref.ts</code>, <code>accounts.ts</code>, <code>chart-of-accounts.ts</code>, <code>transfers.ts</code>, <code>ports.ts</code>, <code>drift.ts</code>, <code>routes.ts</code>, <code>qr.ts</code>; migrations <code>0004</code>–<code>0008</code></td></tr>
+            <tr><th>Main exports</th><td><code>postEntries</code>, <code>placeHold</code>, <code>settleHold</code>, <code>releaseHold</code>, <code>claimExpiredHolds</code>, <code>settleRef</code>, <code>releasePendingRef</code>, <code>openAccount</code>, <code>getAccount</code>, <code>getBalance</code>, <code>CHART_OF_ACCOUNTS</code>, <code>executeTransfer</code>, <code>executeP2PTransferInTx</code>, <code>ledgerRoutes</code>, <code>assessWithDeadline</code>, <code>allowAllRiskGate</code>, <code>allowAllIdentityGate</code>, <code>postgresWalletDirectory</code>, <code>findDrift</code>, <code>wholeLedgerSum</code>, <code>ensurePartitionRunway</code>, <code>mintP2pQr</code>, <code>verifyP2pQr</code>, <code>availableCents</code>, port types <code>RiskGate</code>, <code>IdentityGate</code>, <code>HotRouter</code>, and 22 error classes</td></tr>
+            <tr><th>Depends on</th><td>auth, config, core, db, http, idempotency, outbox. Library: <code>fastify</code>.</td></tr>
+            <tr><th>Used by</th><td>Packages cards, hot-accounts, kyc, merchant-payments, money-movement, observability, reconciliation, requests, risk, support-ops. Service ledger.</td></tr>
+          </tbody>
+        </table>
+        <h4>How it works</h4>
+        <ul>
+          <li><strong>Accounts.</strong> Kinds are <code>user_wallet</code>, <code>merchant_payout</code> and six platform singletons: <code>funding_clearing</code>, <code>payout_clearing</code>, <code>fee_revenue</code>, <code>suspense</code>, <code>card_settlement</code> and <code>interchange_revenue</code>. Customer-facing kinds (<code>user_wallet</code>, <code>merchant_payout</code>) can never go negative; the database constraint <code>chk_accounts_no_overdraft</code> backs the code check. Platform accounts may go negative on purpose.</li>
+          <li><strong>Balances.</strong> Each account row caches <code>balance_cents</code> and <code>pending_cents</code>. The available balance is <code>balance + min(pending, 0)</code> (<code>availableCents</code>): money held for an outgoing payment is already unavailable.</li>
+          <li><strong>Holds.</strong> <code>placeHold</code> posts two <code>pending_settlement</code> legs (debit the account, credit <code>acc_payout_clearing_usd</code>), is idempotent per saga id, and caps the expiry at 7 days using the database clock. <code>settleHold</code> posts four legs under <code>ref_&lt;holdId&gt;_settle</code>; <code>releaseHold</code> posts two <code>released</code> mirror legs under <code>ref_&lt;holdId&gt;_release</code>. Entries are never edited, so every state change is new legs. <code>claimExpiredHolds</code> uses <code>SKIP LOCKED</code> for the expiry sweeper.</li>
+          <li><strong>Gates.</strong> <code>assessWithDeadline</code> runs the risk gate before any transaction opens, with a 50 ms deadline (<code>RISK_DEADLINE_MS</code>); if risk does not answer, the request fails closed with 503 <code>risk_unavailable</code>. The identity gate's evidence is written inside the posting transaction. Both are <em>ports</em> (interfaces): the ledger ships allow-all versions, and services inject the real ones from kyc and risk.</li>
+          <li><strong>P2P transfers.</strong> <code>POST /v1/transfers</code> (scope <code>wallet:write</code>, idempotent) accepts 1 to 100_000_000 cents (the $1M cap). One serializable transaction persists the screening evidence and calls <code>executeP2PTransferInTx</code>: two legs, a <code>transactions</code> header and a <code>transfer.completed</code> event. If a participant is a hot account, the transfer is queued and the route answers 202. <code>GET /v1/transfers/:id</code> answers 404, never 403, for someone else's transfer.</li>
+          <li><strong>Drift and partitions.</strong> <code>findDrift</code> compares each cached balance with a re-sum of its entries; <code>wholeLedgerSum</code> must be zero. Any non-zero result is an incident. <code>ensurePartitionRunway</code> keeps future monthly partitions in place, with an alarm at 14 days of runway.</li>
+        </ul>
+        <h4>Walkthrough: <code>postEntries</code>, lock order and the database guarantees</h4>
+        <p><code>postEntries(tx, { refId, legs })</code> is the single function that writes ledger entries. It runs these steps inside the caller's transaction:</p>
+        <ol class="steps">
+          <li><h4>Require SERIALIZABLE</h4><p>The first line is <code>if (tx.isolation !== 'serializable') throw new NotInSerializableTransactionError();</code>. A posting that silently ran at a weaker level is the bug this split exists to prevent.</p></li>
+          <li><h4>Validate the legs</h4><p>The shape is checked before any lock is taken.</p></li>
+          <li><h4>Lock the accounts in sorted order</h4><p>All touched account rows are locked in one statement, ordered by id (excerpt below).</p></li>
+          <li><h4>Refuse a repeated <code>ref_id</code></h4><p><code>ref_id</code> cannot be unique (a movement has two to four legs), so a pre-check under SERIALIZABLE raises <code>RefIdAlreadyPostedError</code>.</p></li>
+          <li><h4>Check the business rules on the locked rows</h4><p>A <code>closed</code> account refuses everything. A <code>frozen</code> account refuses plain debits but accepts credits and corrections. All accounts must share one currency. Customer-facing accounts must not end below zero available (<code>InsufficientFundsError</code>).</p></li>
+          <li><h4>Insert and update</h4><p>One multi-row <code>INSERT</code> into <code>ledger_entries</code>, then the cached balances are updated in the same sorted order, then a <code>ledger.posted</code> event is enqueued.</p></li>
+        </ol>
+        <p>The lock statement. A comment above it explains: "Sorted is the whole deadlock story. 'Sender first, then recipient' makes two opposite-direction transfers on one popular pair a lock cycle that Postgres resolves by killing one with 40P01." Sorted, both transactions ask for the same row first, so one simply waits.</p>
+        <pre><code>  const lockIds = opts.sortLocks ? [...distinctIds].sort() : distinctIds;
+  …
+    const locked = await tx.query&lt;LockedRow&gt;(
+      `SELECT ${SELECT_COLUMNS}
+         FROM accounts
+        WHERE id = ANY($1::text[])
+        ORDER BY id
+          FOR UPDATE`,
+      [lockIds],
+    );</code></pre>
+        <p>The unsorted variant, <code>postEntriesUnsorted</code>, is not exported; the concurrency tests use it as a negative control to prove the deadlock is real.</p>
+        <p><strong>Double-entry, enforced by Postgres.</strong> Migration <code>0006</code> adds a check that runs at COMMIT, after all legs of a movement exist. Each leg has a generated column, <code>signed_amount_cents</code>, which is the amount for a credit and its negative for a debit:</p>
+        <pre><code>CREATE FUNCTION ledger_entries_balanced() RETURNS trigger
+  LANGUAGE plpgsql AS $$
+  DECLARE total bigint;
+  BEGIN
+    SELECT COALESCE(SUM(signed_amount_cents), 0) INTO total
+      FROM ledger_entries WHERE ref_id = NEW.ref_id;
+    IF total &lt;&gt; 0 THEN
+      RAISE EXCEPTION 'unbalanced ref_id %: legs sum to % cents, expected 0', NEW.ref_id, total
+        USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NULL;
+  END $$;</code></pre>
+        <p>It is attached to each monthly partition by <code>create_ledger_partition(month_start)</code>, because a constraint trigger is not copied to new partitions automatically:</p>
+        <pre><code>      EXECUTE format(
+        'CREATE CONSTRAINT TRIGGER trg_balanced AFTER INSERT ON %I
+           DEFERRABLE INITIALLY DEFERRED
+           FOR EACH ROW EXECUTE FUNCTION ledger_entries_balanced()', part);</code></pre>
+        <p><strong>Append-only.</strong> A second trigger, declared once on the partitioned parent (Postgres copies ordinary triggers to every partition), rejects any change:</p>
+        <pre><code>CREATE FUNCTION ledger_entries_immutable() RETURNS trigger
+  LANGUAGE plpgsql AS $$
+  BEGIN
+    RAISE EXCEPTION
+      'ledger_entries is append-only: % rejected on %. Corrections are reversing entries (M9).',
+      TG_OP, TG_TABLE_NAME
+      USING ERRCODE = 'restrict_violation';
+  END $$;</code></pre>
+        <p>As a second layer, <code>app_rw</code> is granted only SELECT and INSERT on <code>ledger_entries</code>, with UPDATE, DELETE and TRUNCATE revoked. There is no default partition: a missing month fails loudly instead of misfiling rows, and the migration creates the current month plus three.</p>
+        <div class="tip"><strong>Tip</strong><p>The transfer and wallet routes are documented on <a href="routes-wallet.html">Wallet routes</a>.</p></div>
+        <p class="src">Source: <code>packages/ledger/src/post-entries.ts</code>, <code>packages/ledger/src/holds.ts</code>, <code>packages/ledger/src/settle-ref.ts</code>, <code>packages/ledger/src/types.ts</code>, <code>packages/ledger/src/chart-of-accounts.ts</code>, <code>packages/ledger/src/ports.ts</code>, <code>packages/ledger/src/transfers.ts</code>, <code>packages/ledger/src/drift.ts</code>, <code>packages/ledger/src/routes.ts</code>, <code>infra/migrations/0006_ledger_entries.sql</code></p>
+      </section>
+
+      <section id="pkg-kyc">
+        <h3>@app/kyc <span class="badge">split 03</span></h3>
+        <p><strong>Purpose:</strong> identity verification for users and merchants (KYC and KYB), encrypted identity documents, and sanctions screening of every money movement.</p>
+        <table>
+          <tbody>
+            <tr><th>Built in</th><td>Split 03.</td></tr>
+            <tr><th>Key files</th><td><code>gate.ts</code>, <code>transitions.ts</code>, <code>application.ts</code>, <code>crypto.ts</code>, <code>documents.ts</code>, <code>screening.ts</code>, <code>ledger-adapter.ts</code>, <code>reviews.ts</code>, <code>routes.ts</code>; migration <code>0009_kyc.sql</code></td></tr>
+            <tr><th>Main exports</th><td><code>requireKycApproved</code>, <code>getKycStatus</code>, <code>submitCip</code>, <code>submitKyb</code>, <code>submitApplication</code>, <code>applyProviderVerdict</code>, <code>createVerdictPoller</code>, <code>requestDocumentUpload</code>, <code>completeDocumentUpload</code>, <code>sweepAbandonedUploads</code>, <code>screenMovement</code>, <code>p2pIdentityGate</code>, <code>providerFromConfig</code>, <code>screenerFromConfig</code>, <code>applyTransition</code>, <code>decideReview</code>, <code>ensureKycResources</code>, <code>kycRoutes</code>, error classes such as <code>KycNotApprovedError</code></td></tr>
+            <tr><th>Depends on</th><td>auth, clock, config, core, db, ledger, outbox. Libraries: <code>@aws-sdk/client-kms</code>, <code>@aws-sdk/client-s3</code>, <code>@aws-sdk/s3-presigned-post</code>, <code>fastify</code>.</td></tr>
+            <tr><th>Used by</th><td>Packages cards, merchant-payments, money-movement, observability, rails, requests. Services api and ledger.</td></tr>
+          </tbody>
+        </table>
+        <h4>How it works</h4>
+        <ul>
+          <li><strong>State machine.</strong> A profile is <code>unverified</code>, <code>pending</code>, <code>manual_review</code>, <code>approved</code>, <code>rejected</code> or <code>suspended</code>. Every change goes through <code>applyTransition</code> in one transaction: lock the profile row, check the transition table, update it, insert a <code>kyc_status_history</code> row and enqueue an event.</li>
+          <li><strong>The gate.</strong> <code>requireKycApproved(subjectId, { tx })</code> is one primary-key read. A database error propagates, so the gate fails closed. Callers that post entries pass their <code>tx</code>, so a concurrent suspension is serialized against the posting.</li>
+          <li><strong>Encryption.</strong> Identity data is encrypted with a KMS data key (envelope encryption). The associated data binds subject, attempt, kind and version, so a ciphertext copied to another row fails to decrypt. There is no plaintext fallback: if KMS is down, nothing is stored.</li>
+          <li><strong>Documents.</strong> The client uploads straight to S3 with a presigned POST whose policy enforces size, exact content type and server-side KMS encryption. No document byte passes through the service.</li>
+          <li><strong>Screening.</strong> <code>screenMovement</code> checks every party to a movement against sanctions lists, with a 40 ms budget for an inline screen. On success its evidence rows are written later, inside the posting transaction, by <code>persist(tx)</code>; on a block the evidence is written at once in its own transaction.</li>
+          <li><strong>Ledger adapter.</strong> <code>p2pIdentityGate</code> implements the ledger's <code>IdentityGate</code> port. It maps an unapproved recipient to 403 <code>recipient_kyc_required</code>, so the ledger itself holds no KYC logic.</li>
+        </ul>
+        <p class="src">Source: <code>packages/kyc/src/index.ts</code>, <code>packages/kyc/src/gate.ts</code>, <code>packages/kyc/src/transitions.ts</code>, <code>packages/kyc/src/crypto.ts</code>, <code>packages/kyc/src/documents.ts</code>, <code>packages/kyc/src/screening.ts</code>, <code>packages/kyc/src/ledger-adapter.ts</code>, <code>infra/migrations/0009_kyc.sql</code></p>
+      </section>
+
+      <section id="pkg-risk">
+        <h3>@app/risk <span class="badge">split 06</span></h3>
+        <p><strong>Purpose:</strong> fraud controls: a fast rules gate that every money movement passes before its transaction, and an asynchronous scorer that reviews completed movements.</p>
+        <table>
+          <tbody>
+            <tr><th>Built in</th><td>Split 06.</td></tr>
+            <tr><th>Key files</th><td><code>evaluator.ts</code>, <code>config-cache.ts</code>, <code>state.ts</code>, <code>consumer.ts</code>, <code>scorer.ts</code>, <code>bootstrap.ts</code>, <code>admin-routes.ts</code>; migration <code>0010_risk.sql</code></td></tr>
+            <tr><th>Main exports</th><td><code>createRiskGate</code>, <code>RulesRiskGate</code>, <code>RISK_BUDGET_MS</code>, <code>createRuleConfigCache</code>, <code>ensureSeedRules</code>, <code>freezeAccount</code>, <code>unfreezeAccount</code>, <code>requireStepUp</code>, <code>clearStepUp</code>, <code>getSubjectState</code>, <code>invalidateSubjectState</code>, <code>RulesScorer</code>, <code>consumeOnce</code>, <code>processRiskEvent</code>, <code>ensureRiskQueues</code>, <code>riskAdminRoutes</code></td></tr>
+            <tr><th>Depends on</th><td>auth, clock, config, core, db, ledger, outbox, support-ops. Libraries: <code>@aws-sdk/client-sqs</code>, <code>fastify</code>, <code>redis</code>.</td></tr>
+            <tr><th>Used by</th><td>Package observability. Services api, ledger, risk-scorer.</td></tr>
+          </tbody>
+        </table>
+        <h4>How it works</h4>
+        <ul>
+          <li><strong>The gate.</strong> <code>RulesRiskGate</code> runs three phases and stops at the first block: rules that need no I/O; one Redis round trip (a single Lua script that increments counters before reading them); and a Postgres read only when the cached subject state is missing. The budget is 50 ms (<code>RISK_BUDGET_MS</code>). On a timeout or Redis error it fails open narrowly: the no-I/O rules and the frozen and step-up checks still run, and only counter-based rules are skipped. A config value <code>gate.fail_mode = closed</code> reverses that during an attack.</li>
+          <li><strong>Rules without a deploy.</strong> Each process polls the <code>risk_rules</code> table every 5 seconds and reloads it when its version changes. Start-up fails closed: an empty or unreadable rule table stops the process, because an empty table would allow everything.</li>
+          <li><strong>Freeze and step-up.</strong> <code>freezeAccount</code> records the risk state and appends a <code>risk_actions</code> row. The account-level freeze itself is delegated to support-ops through a dynamic <code>await import('@app/support-ops')</code>, because <code>accounts.status</code> has one writer. Subject state is cached in Redis under <code>risk:state:&lt;userId&gt;</code> with a 300-second expiry.</li>
+          <li><strong>The asynchronous scorer.</strong> An EventBridge rule routes events to the SQS queue <code>risk-scoring</code> (dead-letter queue <code>risk-scoring-dlq</code> after 5 receives). <code>consumeOnce</code> handles each message in one transaction: insert into <code>risk_processed_events</code> to drop duplicates, score with deep rules D1–D6 (<code>RulesScorer</code>), then freeze or require step-up if needed.</li>
+          <li><strong>Admin routes.</strong> <code>riskAdminRoutes</code> serves <code>/v1/admin/risk/*</code> (rules and denylist, scopes <code>risk:read</code> and <code>risk:write</code>). No service mounts it today; only its tests do.</li>
+        </ul>
+        <div class="warn"><strong>Careful</strong><p>The scorer's rule and consumer listen for <code>transfer.completed</code>, <code>topup.completed</code>, <code>withdrawal.completed</code> and <code>payment.completed</code>. In the code, only <code>transfer.completed</code> is ever emitted. Top-ups and cash-outs emit <code>topup.settled</code> and <code>cashout.settled</code>, and merchant payments emit <code>merchant.payment.captured</code>. So today the scorer only sees P2P transfers.</p></div>
+        <p class="src">Source: <code>packages/risk/src/evaluator.ts</code>, <code>packages/risk/src/config-cache.ts</code>, <code>packages/risk/src/state.ts</code>, <code>packages/risk/src/consumer.ts</code>, <code>packages/risk/src/bootstrap.ts</code>, <code>packages/risk/src/scorer.ts</code>, <code>packages/risk/src/admin-routes.ts</code>, <code>packages/money-movement/src/executor.ts</code>, <code>infra/migrations/0010_risk.sql</code></p>
+      </section>
+
+      <section id="pkg-rails">
+        <h3>@app/rails <span class="badge">split 04</span></h3>
+        <p><strong>Purpose:</strong> the boundary to external payment networks: bank and card rails (simulated locally), funding-source linking, webhook signatures, settlement files and the card-number guard.</p>
+        <table>
+          <tbody>
+            <tr><th>Built in</th><td>Split 04.</td></tr>
+            <tr><th>Key files</th><td><code>types.ts</code>, <code>log-rails.ts</code>, <code>sim/bank.ts</code>, <code>sim/card.ts</code>, <code>sim/pump.ts</code>, <code>signature.ts</code>, <code>pan-guard.ts</code>, <code>settlement.ts</code>, <code>linking.ts</code>, <code>clock.ts</code>, <code>routes.ts</code>; migration <code>0011_funding_sources.sql</code></td></tr>
+            <tr><th>Main exports</th><td><code>LogBankRail</code>, <code>LogCardRail</code>, <code>SystemRailClock</code>, <code>toBusinessDate</code>, <code>verifyRailSignature</code>, <code>signRailWebhook</code>, <code>RAIL_SIGNATURE_TOLERANCE_SEC</code>, <code>panGuard</code>, <code>containsLuhnValidPan</code>, <code>luhnValid</code>, <code>findPanPath</code>, <code>railLogRedaction</code>, <code>fundingSourceReader</code>, <code>fundingSourceRoutes</code>, <code>ensureSettlementBucket</code>, types <code>BankRail</code>, <code>CardRail</code>. Sub-path <code>@app/rails/sim</code>: <code>SimulatedBankRail</code>, <code>SimulatedCardRail</code>, <code>pumpOnce</code>, <code>makeTestRailClock</code>. Sub-path <code>@app/rails/control</code>: <code>makeSimControl</code> (tests).</td></tr>
+            <tr><th>Depends on</th><td>auth, config, core, db, kyc, outbox; imports idempotency without declaring it. Libraries: <code>@aws-sdk/client-s3</code>, <code>fastify</code>.</td></tr>
+            <tr><th>Used by</th><td>Packages cards, merchant-payments, money-movement, observability, reconciliation, requests, and hot-accounts (imported, not declared). Services funding-sources, reconciliation, saga-worker.</td></tr>
+          </tbody>
+        </table>
+        <h4>How it works</h4>
+        <ul>
+          <li><strong>Rails.</strong> <code>BankRail</code> and <code>CardRail</code> are interfaces. <code>BANK_RAIL</code> and <code>CARD_RAIL</code> choose <code>log</code> (records calls only) or <code>simulated</code>. The simulator's pump runs each tick in one transaction, taking due simulated events with <code>SKIP LOCKED</code>, and sends webhooks only after commit, so a webhook is never sent for a change that rolled back.</li>
+          <li><strong>Rail clock.</strong> <code>RAIL_CLOCK=test</code> swaps in <code>makeTestRailClock()</code>, so tests can move rail time forward by days.</li>
+          <li><strong>Signatures.</strong> Webhooks carry <code>X-Rail-Signature: t=&lt;unixSeconds&gt;,v1=&lt;hex&gt;</code>, an HMAC-SHA256 over the timestamp and the raw body, keyed with <code>RAIL_WEBHOOK_SECRET</code>. The tolerance is 300 seconds, measured on the rail clock.</li>
+          <li><strong>PAN guard.</strong> <code>panGuard()</code> rejects any request whose body or query contains a card-number-shaped digit run that passes the Luhn checksum, with 400 <code>pan_in_request_body</code>. It logs the field path, never the value. A schema test (<code>no-pan.int.test.ts</code>) walks every table and column to make sure none could hold a card number.</li>
+          <li><strong>Settlement files.</strong> The generators write deterministic files to S3. A file is sealed with its SHA-256 digest; new content gets the next sequence number and never overwrites a sealed object.</li>
+          <li><strong>Funding sources.</strong> Linking, micro-deposit verification and unlinking under <code>/v1/funding-sources</code> (scopes <code>funding_sources:read</code> and <code>funding_sources:write</code>). The KYC gate runs on creation, before the token exchange.</li>
+        </ul>
+        <p class="src">Source: <code>packages/rails/package.json</code>, <code>packages/rails/src/index.ts</code>, <code>packages/rails/src/sim/pump.ts</code>, <code>packages/rails/src/signature.ts</code>, <code>packages/rails/src/pan-guard.ts</code>, <code>packages/rails/src/settlement.ts</code>, <code>packages/rails/src/linking.ts</code>, <code>packages/rails/src/routes.ts</code>, <code>packages/rails/test/no-pan.int.test.ts</code></p>
+      </section>
+
+      <section id="pkg-money-movement">
+        <h3>@app/money-movement <span class="badge">split 05</span></h3>
+        <p><strong>Purpose:</strong> moves money between wallets and the outside world (top-ups, cash-outs and merchant payouts) as sagas stored in Postgres.</p>
+        <table>
+          <tbody>
+            <tr><th>Built in</th><td>Split 05. <code>startPayoutSaga</code> serves split 07's merchant payouts; <code>listActiveSagasForAccount</code> serves split 10's freezes.</td></tr>
+            <tr><th>Key files</th><td><code>decide.ts</code>, <code>start.ts</code>, <code>executor.ts</code>, <code>worker.ts</code>, <code>webhooks.ts</code>, <code>repo.ts</code>, <code>routes.ts</code>, <code>types.ts</code>; migration <code>0012_money_sagas.sql</code></td></tr>
+            <tr><th>Main exports</th><td><code>decideNextAction</code>, <code>startTopUp</code>, <code>startCashOut</code>, <code>startPayoutSaga</code>, <code>executeStep</code>, <code>runDueSagas</code>, <code>drainWebhookEvents</code>, <code>receiveWebhook</code>, <code>applyWebhookEvent</code>, <code>resolveIndeterminateSaga</code>, <code>getSaga</code>, <code>getSagaForPrincipal</code>, <code>listActiveSagasForAccount</code>, <code>moneyMovementRoutes</code>, <code>OUTCOME_RANK</code>, <code>publicStatus</code></td></tr>
+            <tr><th>Depends on</th><td>auth, config, core, db, idempotency, kyc, ledger, outbox, rails, reconciliation. Library: <code>fastify</code>.</td></tr>
+            <tr><th>Used by</th><td>Packages merchant-payments, observability. Services api, saga-worker, support.</td></tr>
+          </tbody>
+        </table>
+        <h4>How it works</h4>
+        <ul>
+          <li><strong>Start.</strong> <code>POST /v1/topups</code> and <code>POST /v1/withdrawals</code> (100 to 500_000 cents) run the KYC, funding-source and risk checks, then one serializable transaction: insert the <code>money_sagas</code> row as <code>reserved</code>, place a hold (a top-up holds the funding clearing account; a cash-out holds the wallet), record the reserve step, and enqueue <code>topup.initiated</code> or <code>cashout.initiated</code>. They answer 202. The rail is never called on the request thread.</li>
+          <li><strong>Steps.</strong> <code>reserve</code>, <code>submit_rail</code>, <code>post_pending</code>, <code>settle_entries</code>, <code>probe_rail</code>, <code>compensate_release</code>, <code>compensate_reverse</code>. <code>post_pending</code> releases the hold, posts <code>pending_settlement</code> legs and records a reconciliation expectation (<code>recordExpectation</code>) in the same transaction. <code>settle_entries</code> calls <code>settleRef</code>.</li>
+          <li><strong>Compensation</strong> depends on how far the saga got: before posting, release the hold; before settlement, <code>releasePendingRef</code>; after settlement, reversing legs that carry <code>reverses_ref_id</code>, with any shortfall moved to suspense.</li>
+          <li><strong>The worker.</strong> <code>runDueSagas</code> claims due sagas with <code>SKIP LOCKED</code> and a 5-second lease based on the database clock. Steps that keep failing park the saga in <code>needs_operator</code> (5 attempts for <code>post_pending</code> and for compensation).</li>
+          <li><strong>Webhooks.</strong> <code>/webhooks/ach-settlement</code> and <code>/webhooks/card-network</code> verify the signature over the raw bytes first. <code>OUTCOME_RANK</code> makes a saga move only forward, so a late or out-of-order webhook cannot undo progress.</li>
+        </ul>
+        <h4>Walkthrough: the saga as a pure <code>decide</code> function</h4>
+        <p>All the saga logic lives in one function with no I/O and no hidden clock:</p>
+        <pre><code>/**
+ * §6.1's load-bearing rule: `decideNextAction` is PURE — saga row + step rows + `now` in,
+ * next action out. No I/O, no ambient clock. Any worker resumes any saga and computes what
+ * the dead one would have; recovery is not a special path, it is the only path.
+ */
+…
+export function decideNextAction(
+  saga: MoneySaga,
+  steps: ReadonlyArray&lt;StepExecution&gt;,
+  now: Date,
+): NextAction {</code></pre>
+        <p>It returns one of four answers: <code>run</code> a step, <code>wait</code> until a time, <code>park</code> for a human, or <code>done</code>. This is the case for a rail that has not said whether the money moved:</p>
+        <pre><code>    case 'rail_indeterminate': {
+      if (saga.deadlineAt !== null &amp;&amp; now.getTime() &gt;= saga.deadlineAt.getTime()) {
+        // §6.5's asymmetry: automatic for a top-up, a human for anything outbound.
+        return saga.kind === 'topup'
+          ? { kind: 'run', step: 'compensate_release' }
+          : { kind: 'park', reason: 'indeterminate_deadline' };
+      }
+      if (!due) {
+        return { kind: 'wait', until: saga.nextAttemptAt ?? (saga.deadlineAt as Date) };
+      }
+      return { kind: 'run', step: 'probe_rail' };
+    }</code></pre>
+        <p>Why this matters: if a worker crashes mid-saga, any other worker loads the rows and calls the same function. It computes the same next step the dead worker would have taken. The deadlines are 15 minutes for a top-up and 24 hours for a cash-out. When a top-up's rail stays silent past its deadline, the hold is released automatically. An outbound payment is never guessed: it waits for an operator, because the money may already have left.</p>
+        <p class="src">Source: <code>packages/money-movement/src/decide.ts</code>, <code>packages/money-movement/src/types.ts</code>, <code>packages/money-movement/src/start.ts</code>, <code>packages/money-movement/src/executor.ts</code>, <code>packages/money-movement/src/worker.ts</code>, <code>packages/money-movement/src/webhooks.ts</code></p>
+      </section>
+
+      <section id="pkg-merchant-payments">
+        <h3>@app/merchant-payments <span class="badge">split 07</span> <span class="badge">12</span></h3>
+        <p><strong>Purpose:</strong> merchants and payments to them: payment intents, signed QR codes, fees, refunds and daily payouts.</p>
+        <table>
+          <tbody>
+            <tr><th>Built in</th><td>Split 07. Split 12 added the queued path for hot merchants (<code>finalizeQueuedCapture</code>).</td></tr>
+            <tr><th>Key files</th><td><code>intents.ts</code>, <code>fees.ts</code>, <code>qr.ts</code>, <code>merchants.ts</code>, <code>refunds.ts</code>, <code>payouts.ts</code>, <code>routes.ts</code>; migration <code>0013_merchant_payments.sql</code></td></tr>
+            <tr><th>Main exports</th><td><code>createIntent</code>, <code>confirmIntent</code>, <code>captureIntent</code>, <code>cancelIntent</code>, <code>oneShotCharge</code>, <code>expireStale</code>, <code>finalizeQueuedCapture</code>, <code>computeFeeSplit</code>, <code>computeRefundSplit</code>, <code>buildCaptureLegs</code>, <code>buildRefundLegs</code>, <code>postRefund</code>, <code>runBatch</code>, <code>syncPayoutStates</code>, <code>createMerchant</code>, <code>submitMerchantKyb</code>, <code>syncMerchantKybStatus</code>, <code>mintMerchantStatic</code>, <code>mintMerchantDynamic</code>, <code>mintCustomerToken</code>, <code>verifyQr</code>, <code>merchantPaymentRoutes</code></td></tr>
+            <tr><th>Depends on</th><td>auth, config, core, db, hot-accounts, idempotency, kyc, ledger, money-movement, outbox, rails. Library: <code>fastify</code>.</td></tr>
+            <tr><th>Used by</th><td>Package observability. Services api and hot-accounts.</td></tr>
+          </tbody>
+        </table>
+        <h4>How it works</h4>
+        <ul>
+          <li><strong>Fees.</strong> One rounding rule: the fee is rounded half-up to the cent, and the merchant's net is the amount minus the fee. Only one side is ever rounded, so a cent cannot be lost or invented.</li>
+          <li><strong>Intents.</strong> Confirm runs in two phases: bind and validate, then the risk check outside any transaction, then the money transaction, so the gate never runs while row locks are held. Capture releases the hold and posts the payment in one transaction.</li>
+          <li><strong>QR codes.</strong> The payload is <code>DWP1.&lt;base64url payload&gt;.&lt;base64url HMAC-SHA256&gt;</code>. The signature proves integrity; single use is enforced by a conditional update on <code>wallet_qr_tokens</code> inside the payment transaction.</li>
+          <li><strong>Refunds.</strong> A refund is a reversing entry set carrying <code>reverses_ref_id</code>. If the merchant was already paid out, its leg is capped at the available balance and the shortfall goes to suspense as a receivable; payouts are then blocked until operations clear it.</li>
+          <li><strong>Merchants.</strong> KYB status is a projection of kyc's profile for the <code>mer_</code> subject. On approval the <code>merchant_payout</code> account is opened.</li>
+          <li><strong>Payouts.</strong> <code>runBatch</code> assembles a daily payout per merchant and hands it to money-movement's <code>startPayoutSaga</code>; <code>merchant_payouts</code> is only a projection of that saga. Three consecutive failures block the merchant's payouts.</li>
+          <li><strong>Hot merchants.</strong> A one-shot in-store payment to a hot merchant goes through hot-accounts' <code>postRouted</code> instead of a direct posting.</li>
+        </ul>
+        <p class="src">Source: <code>packages/merchant-payments/src/fees.ts</code>, <code>packages/merchant-payments/src/intents.ts</code>, <code>packages/merchant-payments/src/qr.ts</code>, <code>packages/merchant-payments/src/refunds.ts</code>, <code>packages/merchant-payments/src/merchants.ts</code>, <code>packages/merchant-payments/src/payouts.ts</code>, <code>infra/migrations/0013_merchant_payments.sql</code></p>
+      </section>
+
+      <section id="pkg-requests">
+        <h3>@app/requests <span class="badge">split 08</span></h3>
+        <p><strong>Purpose:</strong> money requests ("please pay me") and bill splits that divide a total among several payers.</p>
+        <table>
+          <tbody>
+            <tr><th>Built in</th><td>Split 08.</td></tr>
+            <tr><th>Key files</th><td><code>requests.ts</code>, <code>splits.ts</code>, <code>allocate.ts</code>, <code>resolve.ts</code>, <code>routes.ts</code>; migration <code>0014_requests.sql</code></td></tr>
+            <tr><th>Main exports</th><td><code>createRequest</code>, <code>acceptRequest</code>, <code>declineRequest</code>, <code>cancelRequest</code>, <code>getRequest</code>, <code>listRequests</code>, <code>sweepExpiredRequests</code>, <code>createSplit</code>, <code>getSplit</code>, <code>cancelSplit</code>, <code>isSplitSettled</code>, <code>allocateEven</code>, <code>resolvePayee</code>, <code>requestRoutes</code></td></tr>
+            <tr><th>Depends on</th><td>auth, core, db, idempotency, kyc, ledger, outbox, rails. Library: <code>fastify</code>.</td></tr>
+            <tr><th>Used by</th><td>No package. Service api.</td></tr>
+          </tbody>
+        </table>
+        <h4>How it works</h4>
+        <ul>
+          <li>A request holds no money: creating one writes a row and an event. Accepting it is the only path that moves money, and it calls the ledger's <code>executeP2PTransferInTx</code> inside the same transaction that marks the request accepted. The risk and identity gates run before that transaction opens.</li>
+          <li>A bill split is a parent row plus up to 25 requests, created in one transaction. <code>allocateEven</code> gives each payer the base share and one extra cent to the first few, so the shares always add up to the total. A deferred constraint trigger, <code>split_shares_sum_to_total</code>, proves the sum at commit.</li>
+          <li>The split's status is derived from its children, never stored. Requests expire after 30 days; <code>sweepExpiredRequests</code> marks them.</li>
+          <li><code>resolvePayee</code> accepts a user id, handle or phone number, using the ledger's wallet directory.</li>
+        </ul>
+        <p class="src">Source: <code>packages/requests/src/requests.ts</code>, <code>packages/requests/src/splits.ts</code>, <code>packages/requests/src/allocate.ts</code>, <code>packages/requests/src/resolve.ts</code>, <code>packages/requests/src/routes.ts</code>, <code>infra/migrations/0014_requests.sql</code></p>
+      </section>
+
+      <section id="pkg-hot-accounts">
+        <h3>@app/hot-accounts <span class="badge">split 12</span></h3>
+        <p><strong>Purpose:</strong> serializes writes to a small set of very busy accounts through an SQS FIFO queue, and keeps a Redis cache of balances.</p>
+        <table>
+          <tbody>
+            <tr><th>Built in</th><td>Split 12.</td></tr>
+            <tr><th>Key files</th><td><code>snapshot.ts</code>, <code>post-routed.ts</code>, <code>consumer.ts</code>, <code>balance-cache.ts</code>, <code>designation.ts</code>, <code>evaluator.ts</code>, <code>sweeper.ts</code>, <code>finalizers.ts</code>, <code>bootstrap.ts</code>, <code>routes.ts</code>; migration <code>0018_hot_accounts.sql</code></td></tr>
+            <tr><th>Main exports</th><td><code>routeFor</code>, <code>postRouted</code>, <code>recordContention</code>, <code>consumeHotWritesOnce</code>, <code>getBalanceCached</code>, <code>invalidateBalances</code>, <code>startHotSnapshotRefresh</code>, <code>promote</code>, <code>beginDemotion</code>, <code>evaluateContention</code>, <code>evaluateDemotions</code>, <code>sweepUnsentHotWrites</code>, <code>sweepTerminalHotWrites</code>, <code>registerPostingFinalizer</code>, <code>ensureHotWriteQueues</code>, <code>HOT_QUEUE</code>, <code>hotAccountRoutes</code></td></tr>
+            <tr><th>Depends on</th><td>auth, config, core, db, ledger, outbox; imports rails without declaring it. Libraries: <code>@aws-sdk/client-sqs</code>, <code>fastify</code>, <code>redis</code>.</td></tr>
+            <tr><th>Used by</th><td>Packages merchant-payments, observability. Services api, hot-accounts, ledger.</td></tr>
+          </tbody>
+        </table>
+        <h4>Walkthrough: the hot-account write path and its queue</h4>
+        <p>The package's own summary states the key point: the ledger's sorted <code>FOR UPDATE</code> under SERIALIZABLE stays the correctness mechanism for every write. "If the queue is empty, misrouted, drained early, doubly delivered or entirely bypassed, the ledger is still exactly right — merely slower."</p>
+        <p>Every process keeps a snapshot of hot accounts, refreshed from Postgres every second. Routing is one small function:</p>
+        <pre><code>export function routeFor(accountIds: readonly string[]): string | null {
+  const hot = accountIds.filter((id) =&gt; hotStateOf(id) !== 'cold').sort();
+  return hot[0] ?? null;
+}</code></pre>
+        <ol class="steps">
+          <li><h4>Route</h4><p>If no participant is hot (or draining), <code>routeFor</code> returns <code>null</code> and <code>postRouted</code> posts directly in a serializable transaction. Otherwise the result, the smallest hot id, becomes the queue's message group.</p></li>
+          <li><h4>Accept</h4><p>The queued path inserts a <code>hot_writes</code> row, sends it to <code>wallet-hot-writes.fifo</code> with <code>MessageGroupId</code> = the group and <code>MessageDeduplicationId</code> = the <code>ref_id</code>, and stamps <code>enqueued_at</code>. The client gets 202 and can poll <code>GET /v1/hot-writes/:id</code>. If the send fails, a sweeper re-sends it.</p></li>
+          <li><h4>Apply</h4><p>The <a href="#svc-hot-accounts">hot-accounts service</a> consumes the queue. SQS FIFO delivers one message at a time per group, so writes to one hot account stop competing for its row lock. Each message is applied under the original request's correlation id, with <code>postEntries</code> plus the stored header, events and any registered finalizer (for example <code>merchant_capture</code>). A redelivery is absorbed by a state check; the source says "ref_id uniqueness in the ledger — not SQS — is the exactly-once fence".</p></li>
+          <li><h4>Invalidate the cache</h4><p>After every commit, the balance cache for the touched accounts is invalidated: one Lua script increments <code>wal:bal:ver:&lt;account&gt;</code> and deletes <code>wal:bal:&lt;account&gt;</code>. Writers never write a balance into the cache; readers fill it with a version-guarded set.</p></li>
+        </ol>
+        <p>The queue is created with <code>DeduplicationScope=messageGroup</code>, <code>FifoThroughputLimit=perMessageGroupId</code>, a 30-second visibility timeout, and a dead-letter queue after 5 receives. <code>evaluateContention</code> promotes accounts that keep hitting lock contention (counted in Redis per minute), up to a cap of 64 hot accounts, and <code>evaluateDemotions</code> drains and demotes them later.</p>
+        <p class="src">Source: <code>packages/hot-accounts/src/index.ts</code>, <code>packages/hot-accounts/src/snapshot.ts</code>, <code>packages/hot-accounts/src/post-routed.ts</code>, <code>packages/hot-accounts/src/consumer.ts</code>, <code>packages/hot-accounts/src/balance-cache.ts</code>, <code>packages/hot-accounts/src/bootstrap.ts</code>, <code>packages/hot-accounts/src/evaluator.ts</code></p>
+      </section>
+
+      <section id="pkg-cards">
+        <h3>@app/cards <span class="badge">split 14</span> <span class="badge">15</span> <span class="badge">16</span></h3>
+        <p><strong>Purpose:</strong> card issuing: cards and spending controls, the card network's authorization and clearing messages, and chargebacks the issuer files.</p>
+        <table>
+          <tbody>
+            <tr><th>Built in</th><td>Split 14. Split 15 added the issuer settlement report renderer; split 16 added issuer chargebacks and the shared movement functions.</td></tr>
+            <tr><th>Key files</th><td><code>network.ts</code>, <code>movements.ts</code>, <code>chargebacks.ts</code>, <code>cards.ts</code>, <code>rules.ts</code>, <code>repo.ts</code>, <code>processor.ts</code>, <code>network-driver.ts</code>, <code>settlement-report.ts</code>, <code>routes.ts</code>, <code>chargeback-routes.ts</code>; migrations <code>0025</code>–<code>0027</code> and <code>0032</code>–<code>0034</code></td></tr>
+            <tr><th>Main exports</th><td><code>issueCard</code>, <code>activateCard</code>, <code>cancelCard</code>, <code>setCardFrozen</code>, <code>updateSpendingControls</code>, <code>getCard</code>, <code>listCards</code>, <code>listAuthorizations</code>, <code>receiveNetworkMessage</code>, <code>parseNetworkMessage</code>, <code>expireCardAuthorizations</code>, <code>requestChargeback</code>, <code>approveChargeback</code>, <code>rejectChargeback</code>, <code>fileChargeback</code>, <code>sweepChargebacks</code>, <code>cardProcessorFromConfig</code>, <code>SimulatedCardIssuingProcessor</code>, <code>IssuingNetworkDriver</code>, <code>renderIssuerSettlementReport</code>, <code>cardRoutes</code>, <code>chargebackRoutes</code>, rule helpers such as <code>controlsDecline</code> and <code>dailyLimitDecline</code></td></tr>
+            <tr><th>Depends on</th><td>auth, config, core, db, idempotency, kyc, ledger, outbox, rails, support-ops. Library: <code>fastify</code>.</td></tr>
+            <tr><th>Used by</th><td>Package observability. Services api and support.</td></tr>
+          </tbody>
+        </table>
+        <h4>Walkthrough: authorization, clearing and chargebacks</h4>
+        <p>The card processor sends network messages to <code>/webhooks/card-issuing</code>. Each message runs in one SERIALIZABLE transaction whose first write claims the provider's event id (<code>INSERT … ON CONFLICT (provider_event_id) DO NOTHING</code>). A concurrent redelivery waits on that unique index and then reads the first copy's answer. The lock order everywhere is: card row, then authorization row, then hold row, then the account rows in sorted order through <code>postEntries</code>. Card and authorization rows use <code>FOR NO KEY UPDATE</code>.</p>
+        <p><strong>Authorization is a hold.</strong> The risk check runs before the transaction. Inside it, the code locks the card, runs every gate under that lock, and reserves the money with the ledger's <code>placeHold</code>:</p>
+        <pre><code>        const locked = await lockCard(tx, card.id);
+        if (locked === undefined) throw new Error('card vanished under lock');
+        await gateInTx(tx, locked, { amountCents: amount, currency: m.currency, mcc: m.merchantMcc, totalCents: amount, risk });
+
+        const authorizationId = newId('iau');
+        const expiresAt = await holdExpiry(tx);
+        const holdId = await reserve(tx, locked.wallet_account_id, amount, `${authorizationId}:1`, expiresAt);</code></pre>
+        <p><code>gateInTx</code> checks the card state, KYC (inside the transaction), a frozen wallet, degraded mode, spending controls and the daily limit. <code>reserve</code> calls <code>placeHold</code>, and translates the ledger's <code>InsufficientFundsError</code> and <code>AccountNotActiveError</code> into the declines <code>insufficient_funds</code> and <code>account_frozen</code>. Because the hold is placed under the wallet's row lock, two authorizations cannot both spend the same balance. The approval inserts a <code>card_authorizations</code> row and enqueues <code>card.authorization.approved</code>.</p>
+        <p><strong>Clearing is an obligation.</strong> When the network clears a purchase, the money is owed whether or not the wallet can pay. The clearing handler skips a <code>network_txn_id</code> it has already posted, releases the hold if one is open, and posts the purchase with <code>postNetworkDebit</code>: the wallet pays what it can, suspense fronts the rest, and <code>card_settlement</code> is credited the whole amount. It then enqueues <code>card.purchase.captured</code>, records any shortfall, and re-reserves the rest of a partial capture. Clearings are never declined: in degraded mode, or if the database guard raises <code>55006</code>, <code>asObligation</code> turns the failure into a 503 so the network delivers it again later.</p>
+        <p><strong>Chargebacks the issuer files</strong> (split 16). An agent requests one with <code>POST /support/disputes/:id/chargeback</code>, guarded by <code>requireAgent('support:dispute:write', 'support:reversal:request')</code>: both scopes are needed, because below the threshold the request files at once and credits the wallet. Above the support four-eyes threshold, a second agent with <code>support:reversal:approve</code> must approve it. The processor is called outside any transaction: once it accepts, the network holds the chargeback, so <code>approved</code> is a durable state that <code>sweepChargebacks</code> re-drives until the posting lands exactly once. Requests that nobody approves lapse after 24 hours. The credit back to the cardholder (<code>postNetworkCredit</code>) first cancels any receivable suspense fronted on the original purchase. A representment (the merchant contesting) debits the wallet again, but never by more than the chargeback credited.</p>
+        <div class="tip"><strong>Tip</strong><p>The card and chargeback routes are documented on <a href="routes-operations.html">Cards &amp; ops routes</a>.</p></div>
+        <p class="src">Source: <code>packages/cards/src/network.ts</code>, <code>packages/cards/src/movements.ts</code>, <code>packages/cards/src/chargebacks.ts</code>, <code>packages/cards/src/repo.ts</code>, <code>packages/cards/src/settlement-report.ts</code>, <code>packages/cards/src/index.ts</code></p>
+      </section>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="ops-packages">
+      <h2>Read side, support and operations</h2>
+      <p>These packages read the ledger, correct it under strict controls, or watch over it. None of them adds a new way to create money.</p>
+
+      <section id="pkg-history">
+        <h3>@app/history <span class="badge">split 09</span></h3>
+        <p><strong>Purpose:</strong> the searchable transaction history, built from events and stored in OpenSearch.</p>
+        <table>
+          <tbody>
+            <tr><th>Built in</th><td>Split 09.</td></tr>
+            <tr><th>Key files</th><td><code>bootstrap.ts</code>, <code>indexer.ts</code>, <code>enrich.ts</code>, <code>project.ts</code>, <code>search.ts</code>, <code>os-client.ts</code>, <code>mapping.ts</code>, <code>cursor.ts</code>, <code>reindex.ts</code>, <code>routes.ts</code></td></tr>
+            <tr><th>Main exports</th><td><code>consumeIndexerOnce</code>, <code>indexBatch</code>, <code>searchHistory</code>, <code>getTransaction</code>, <code>historyRoutes</code>, <code>ensureMonthlyIndices</code>, <code>ensureReadSideQueues</code>, <code>INDEXED_TYPES</code>, <code>NOTIFIED_TYPES</code>, <code>osRequest</code>, <code>breakerOpen</code>, <code>backfillReindex</code>, <code>swapReadAlias</code>, <code>encodeCursor</code>, <code>decodeCursor</code></td></tr>
+            <tr><th>Depends on</th><td>auth, config, core, db. Library: <code>fastify</code> (and AWS SQS and EventBridge clients, not declared).</td></tr>
+            <tr><th>Used by</th><td>Package observability. Services read-api and read-indexer.</td></tr>
+          </tbody>
+        </table>
+        <h4>How it works</h4>
+        <ul>
+          <li><strong>Queues.</strong> EventBridge rules feed two SQS queues: <code>read-side-index</code> for the indexer and <code>read-side-notify</code> for the notifier, each with a dead-letter queue after 5 receives.</li>
+          <li><strong>Indexing.</strong> Each document's <code>_id</code> is derived from the event, and the event's <code>seq</code> is used as an external version. A replay or a stale, out-of-order delivery gets <code>409 version_conflict</code> from OpenSearch, which counts as already indexed.</li>
+          <li><strong>Indices.</strong> One index per month, read through the alias <code>wallet_txn_read</code> and written through <code>wallet_txn_write</code>. The mapping is strict and requires routing by <code>wallet_id</code>.</li>
+          <li><strong>Search.</strong> Queries route on the wallet id and page with <code>search_after</code> cursors. Redis caches page one of the unfiltered list. If OpenSearch is down, a warm page-one cache is served with <code>stale: true</code>; anything else is a 503. There is never a fallback to Postgres.</li>
+          <li><strong>Client.</strong> OpenSearch is called with plain <code>fetch</code>, through a circuit breaker that opens after 5 consecutive failures or a 2-second timeout and tries again after 10 seconds.</li>
+        </ul>
+        <p class="src">Source: <code>packages/history/src/bootstrap.ts</code>, <code>packages/history/src/indexer.ts</code>, <code>packages/history/src/search.ts</code>, <code>packages/history/src/os-client.ts</code>, <code>packages/history/src/mapping.ts</code>, <code>packages/history/src/cursor.ts</code></p>
+      </section>
+
+      <section id="pkg-notifications">
+        <h3>@app/notifications <span class="badge">split 09</span></h3>
+        <p><strong>Purpose:</strong> turns events into user notifications, applying preferences, quiet hours and per-channel rules.</p>
+        <table>
+          <tbody>
+            <tr><th>Built in</th><td>Split 09.</td></tr>
+            <tr><th>Key files</th><td><code>notifier.ts</code>, <code>recipients.ts</code>, <code>routing.ts</code>, <code>provider.ts</code>, <code>routes.ts</code>, <code>types.ts</code></td></tr>
+            <tr><th>Main exports</th><td><code>consumeNotifierOnce</code>, <code>handleEvent</code>, <code>sweepDueNotifications</code>, <code>loadPreferences</code>, <code>recipientsFor</code>, <code>routeNotification</code>, <code>nextDeliveryTime</code>, <code>LogNotificationProvider</code>, <code>notificationRoutes</code>, <code>DEFAULT_PREFERENCES</code></td></tr>
+            <tr><th>Depends on</th><td>auth, config, core, db. Libraries: <code>@aws-sdk/client-sqs</code>, <code>fastify</code>.</td></tr>
+            <tr><th>Used by</th><td>Package observability. Services notifier and read-api.</td></tr>
+          </tbody>
+        </table>
+        <h4>How it works</h4>
+        <ul>
+          <li>The notifier reads the <code>read-side-notify</code> queue and works out who should hear about each event (<code>recipientsFor</code>).</li>
+          <li>Deduplication is the table itself: the primary key is <code>(event_id, user_id, channel)</code>, and an <code>INSERT … ON CONFLICT DO NOTHING … RETURNING</code> means exactly one delivery wins and calls the provider. Suppressed notifications are stored too, so a redelivery meets the stored decision.</li>
+          <li><code>routeNotification</code> applies a fixed table per kind and channel (<code>in_app</code>, <code>push</code>, <code>sms</code>, <code>email</code>). In-app is always on. <code>nextDeliveryTime</code> handles quiet hours and time zones.</li>
+          <li>The only provider is <code>LogNotificationProvider</code>, which logs each message. Real channels are a later step.</li>
+          <li>The package is ledger-blind: lint forbids it to import <code>@app/ledger</code>, and its database role has no ledger grants.</li>
+        </ul>
+        <p class="src">Source: <code>packages/notifications/src/notifier.ts</code>, <code>packages/notifications/src/routing.ts</code>, <code>packages/notifications/src/provider.ts</code>, <code>packages/notifications/src/recipients.ts</code>, <code>infra/migrations/0015_read_side.sql</code></p>
+      </section>
+
+      <section id="pkg-statements">
+        <h3>@app/statements <span class="badge">split 09</span></h3>
+        <p><strong>Purpose:</strong> monthly account statements, generated from Postgres and downloaded through short-lived links.</p>
+        <table>
+          <tbody>
+            <tr><th>Built in</th><td>Split 09.</td></tr>
+            <tr><th>Key files</th><td><code>statements.ts</code>, <code>routes.ts</code></td></tr>
+            <tr><th>Main exports</th><td><code>requestStatement</code>, <code>runStatementJobs</code>, <code>generateStatement</code>, <code>getStatementJob</code>, <code>listStatements</code>, <code>presignStatement</code>, <code>parsePeriod</code>, <code>statementKey</code>, <code>ensureStatementsBucket</code>, <code>statementRoutes</code></td></tr>
+            <tr><th>Depends on</th><td>auth, config, core, db, outbox. Libraries: <code>@aws-sdk/client-s3</code>, <code>@aws-sdk/s3-request-presigner</code>, <code>fastify</code>.</td></tr>
+            <tr><th>Used by</th><td>Package observability. Services read-api and read-indexer.</td></tr>
+          </tbody>
+        </table>
+        <h4>How it works</h4>
+        <ul>
+          <li>A statement is a financial document, so it is built from Postgres, never from the search index.</li>
+          <li>Requests create a <code>statement_jobs</code> row; the read-indexer runs <code>runStatementJobs</code> every 5 seconds. Jobs are idempotent per user, period and format. Only CSV is supported.</li>
+          <li>Files go to an S3 bucket with versioning and public access blocked. The download link is presigned at download time and lives 15 minutes; it is never stored or put in an event.</li>
+        </ul>
+        <p class="src">Source: <code>packages/statements/src/statements.ts</code>, <code>packages/statements/src/routes.ts</code>, <code>services/read-indexer/src/main.ts</code></p>
+      </section>
+
+      <section id="pkg-support-ops">
+        <h3>@app/support-ops <span class="badge">split 10</span> <span class="badge">16</span></h3>
+        <p><strong>Purpose:</strong> the controlled ways a support agent can change money: disputes, reversals, account freezes and suspense write-offs, each recorded in a tamper-evident audit trail.</p>
+        <table>
+          <tbody>
+            <tr><th>Built in</th><td>Split 10. Split 16 added the cardholder dispute source and the card chargeback audit subject.</td></tr>
+            <tr><th>Key files</th><td><code>disputes.ts</code>, <code>transitions.ts</code>, <code>reversals.ts</code>, <code>plan.ts</code>, <code>freeze.ts</code>, <code>audit.ts</code>, <code>export.ts</code>, <code>consumer.ts</code>, <code>routes.ts</code>; migration <code>0016_support_ops.sql</code></td></tr>
+            <tr><th>Main exports</th><td><code>requestReversal</code>, <code>approveReversal</code>, <code>rejectReversal</code>, <code>executeReversal</code>, <code>sweepReversalApprovals</code>, <code>planLegs</code>, <code>planWriteOff</code>, <code>allocatePartial</code>, <code>requiresFourEyes</code>, <code>freezeAccount</code>, <code>releaseFreeze</code>, <code>listFreezes</code>, <code>assertNotFrozen</code>, <code>registerSagaSnapshot</code>, <code>openCustomerDispute</code>, <code>ingestChargeback</code>, <code>transitionDispute</code>, <code>lockDispute</code>, <code>sweepDisputeDeadlines</code>, <code>evidenceForFiling</code>, <code>markEvidenceSubmitted</code>, <code>writeAudit</code>, <code>verifyAuditChain</code>, <code>getBalanceAsOf</code>, <code>exportAuditHour</code>, <code>ensureAuditExportBucket</code>, <code>consumeChargebacksOnce</code>, <code>ensureSupportQueues</code>, <code>supportRoutes</code>, <code>requireAgent</code>, <code>presignEvidenceGet</code></td></tr>
+            <tr><th>Depends on</th><td>auth, config, core, db, ledger, outbox. Libraries: <code>@aws-sdk/client-s3</code>, <code>@aws-sdk/s3-request-presigner</code>, <code>fastify</code> (and AWS SQS and EventBridge clients, not declared).</td></tr>
+            <tr><th>Used by</th><td>Packages cards, observability, risk. Services ops and support.</td></tr>
+          </tbody>
+        </table>
+        <h4>How it works</h4>
+        <ul>
+          <li><strong>No free-form adjustments.</strong> There is no <code>POST /support/ledger-entries</code> and no <code>/adjust</code>. Every posting an agent can cause derives its accounts and amounts from an existing <code>ref_id</code> or suspense position.</li>
+          <li><strong>Agents only.</strong> <code>requireAgent(...scopes)</code> guards every <code>/support/*</code> route. The caller must be an agent principal, whose user id starts with <code>agt_</code> (otherwise 403 <code>forbidden_scope</code>); a scope alone is not enough. It takes one or more scopes and, like <code>requireScopes</code>, requires all of them. Split 16's chargeback routes in cards use it too.</li>
+          <li><strong>Reversals.</strong> Request, approve, execute. <code>executeReversal</code> is the only function that posts a reversing group. It locks the request, plans again against current balances, posts through <code>postEntries</code>, and marks the request executed. The pure planner (<code>planLegs</code>) mirrors the original legs with flipped directions, scales them for a partial reversal, and caps debits against customer accounts at their available balance, sending the shortfall to suspense. It refuses to reverse a card movement; card corrections go through cards' chargebacks.</li>
+          <li><strong>Four-eyes in the database.</strong> Above <code>support.fourEyesThresholdCents</code>, a reversal needs a second agent. The constraints <code>rvr_no_self_approval</code> and <code>rvr_four_eyes</code> enforce it, and <code>requires_approval</code> is fixed when the request is made, so lowering the threshold later cannot weaken a pending request. Approvals expire after 24 hours.</li>
+          <li><strong>Freezes.</strong> <code>freezeAccount</code> is the only code that sets <code>accounts.status = 'frozen'</code>. Freezes stack in <code>account_freezes</code>: the account stays frozen while any freeze is unreleased. The trigger <code>ledger_freeze_guard</code> rejects a debit on a frozen account with SQLSTATE <code>55006</code>, unless the leg is a correction (<code>reverses_ref_id</code> set). Credits always pass.</li>
+          <li><strong>Disputes.</strong> One table for customer, network and cardholder disputes, with the allowed transitions stored as data (<code>TRANSITIONS</code>) and a deadline sweeper. Network chargebacks arrive on the <code>support-chargebacks</code> SQS queue.</li>
+          <li><strong>Audit trail.</strong> <code>writeAudit</code> inserts into <code>audit.support_actions</code> in the same transaction as the action; an action that cannot be audited does not happen. A <code>SECURITY DEFINER</code> trigger assigns the chain sequence and hashes. <code>app_rw</code> may only INSERT; <code>wallet_audit_reader</code> may only SELECT. <code>exportAuditHour</code> writes each hour as NDJSON to an S3 bucket created with Object Lock.</li>
+        </ul>
+        <p class="src">Source: <code>packages/support-ops/src/reversals.ts</code>, <code>packages/support-ops/src/plan.ts</code>, <code>packages/support-ops/src/freeze.ts</code>, <code>packages/support-ops/src/disputes.ts</code>, <code>packages/support-ops/src/transitions.ts</code>, <code>packages/support-ops/src/audit.ts</code>, <code>packages/support-ops/src/export.ts</code>, <code>packages/support-ops/src/routes.ts</code>, <code>infra/migrations/0016_support_ops.sql</code></p>
+      </section>
+
+      <section id="pkg-reconciliation">
+        <h3>@app/reconciliation <span class="badge">split 11</span> <span class="badge">15</span> <span class="badge">16</span></h3>
+        <p><strong>Purpose:</strong> proves the ledger agrees with the outside world: ingests settlement files, matches them against what the ledger expected, and tracks every mismatch as a break.</p>
+        <table>
+          <tbody>
+            <tr><th>Built in</th><td>Split 11. Split 15 added the card issuer settlement report; split 16 added chargeback and representment lines.</td></tr>
+            <tr><th>Key files</th><td><code>ingest.ts</code>, <code>match.ts</code>, <code>expectations.ts</code>, <code>settle.ts</code>, <code>breaks.ts</code>, <code>issuing.ts</code>, <code>nightly.ts</code>, <code>drift.ts</code>, <code>refs.ts</code>, <code>parsers.ts</code>, <code>routes.ts</code>; migration <code>0017_reconciliation.sql</code></td></tr>
+            <tr><th>Main exports</th><td><code>ingestSettlementFile</code>, <code>runNightlyIngest</code>, <code>matchRecords</code>, <code>recordExpectation</code>, <code>attachRailReference</code>, <code>settleExpectation</code>, <code>claimPosting</code>, <code>postSuspense</code>, <code>deriveReconRef</code>, <code>recordSha256</code>, <code>applyIssuingRecords</code>, <code>signIssuerReport</code>, <code>verifyIssuerReport</code>, <code>sweepUnsettledCardTransactions</code>, <code>sweepStalePending</code>, <code>sweepAgedBreaks</code>, <code>runDriftCheck</code>, <code>reconRoutes</code></td></tr>
+            <tr><th>Depends on</th><td>auth, config, core, db, idempotency, ledger, outbox, rails. Libraries: <code>@aws-sdk/client-s3</code>, <code>fastify</code>.</td></tr>
+            <tr><th>Used by</th><td>Packages money-movement, observability. Service reconciliation.</td></tr>
+          </tbody>
+        </table>
+        <h4>Walkthrough: settlement files, matches and breaks</h4>
+        <ol class="steps">
+          <li><h4>Expect</h4><p>When money-movement posts pending entries, it calls <code>recordExpectation</code> in the same transaction. The ledger now says, in a table, "the bank should settle this amount under this reference".</p></li>
+          <li><h4>Ingest</h4><p><code>ingestSettlementFile</code> hashes the file bytes first and registers the file in <code>recon_files</code>, which is unique on that hash, plus a run in <code>recon_file_runs</code>. A file already completed gives a <code>no_op</code> run, a crashed run can resume after 5 minutes, and a run already in progress answers 409. Card issuer reports must carry a valid signature.</p></li>
+          <li><h4>Match</h4><p><code>matchRecords</code> is pure and order-independent. Each pass runs over the whole input before the next starts, in content-hash order. P0 removes duplicates inside the file. P1–P3 group records by rail reference against one expectation. P4 matches a batch record to several expectations. P5 is a last-resort composite match. P6 sweeps up what is left.</p></li>
+          <li><h4>Post and break</h4><p>Matched settlements are posted. <code>claimPosting</code> writes <code>recon_postings</code> first as an idempotency guard, and posting refs are derived (<code>rcn_</code> plus 24 hex characters), so re-running a file cannot post twice. Everything unmatched becomes a break.</p></li>
+        </ol>
+        <p>The rail-reference passes, from <code>match.ts</code>:</p>
+        <pre><code>  // P1 / P2 / P3 — grouped by rail reference, N records : 1 expectation.
+  …
+  for (const ref of [...groups.keys()].sort()) {
+    const exp = openByRef.get(ref);
+    if (exp === undefined || claimedExp.has(exp.id)) continue;
+    const group = groups.get(ref) as MatchInputRecord[];
+    const gross = group.reduce((a, r) =&gt; a + r.grossAmountCents, 0);
+    const net = group.reduce((a, r) =&gt; a + r.netAmountCents, 0);
+    if (gross === exp.amountCents) {
+      out.matched.push({
+        recordIds: group.map((r) =&gt; r.id),
+        expectationIds: [exp.id],
+        pass: net === gross ? 'P1' : 'P2',
+      });
+    } else {
+      out.breaks.push({
+        classification: 'amount_mismatch',
+        …
+      });
+    }</code></pre>
+        <ul>
+          <li><strong>Break classes:</strong> <code>duplicate_in_file</code>, <code>amount_mismatch</code>, <code>unmatched_in_file</code> (money the ledger has no entry for), <code>unmatched_in_ledger</code> (a settlement that never came) and, from the sweeps, <code>stale_pending</code>. Each class has a fixed set of legal resolutions, and resolutions use four-eyes approval.</li>
+          <li><strong>Card issuing (split 15):</strong> each line of the network's daily report is applied in its own SERIALIZABLE transaction: it pays down <code>card_settlement</code>, credits <code>interchange_revenue</code>, and moves the cash to <code>payout_clearing</code>. The report is signed with a key derived from <code>CARD_ISSUING_WEBHOOK_SECRET</code>.</li>
+          <li><strong>Drift:</strong> <code>runDriftCheck</code> compares each account's cached balance with a re-sum of its entries.</li>
+          <li><strong>Routes:</strong> <code>/v1/ops/reconciliation/…</code> for runs, breaks and drift, with scopes <code>recon:read</code> and <code>recon:write</code>.</li>
+        </ul>
+        <p class="src">Source: <code>packages/reconciliation/src/match.ts</code>, <code>packages/reconciliation/src/ingest.ts</code>, <code>packages/reconciliation/src/expectations.ts</code>, <code>packages/reconciliation/src/settle.ts</code>, <code>packages/reconciliation/src/breaks.ts</code>, <code>packages/reconciliation/src/issuing.ts</code>, <code>packages/reconciliation/src/drift.ts</code>, <code>packages/reconciliation/src/routes.ts</code>, <code>packages/money-movement/src/executor.ts</code></p>
+      </section>
+
+      <section id="pkg-observability">
+        <h3>@app/observability <span class="badge">split 13</span></h3>
+        <p><strong>Purpose:</strong> keeps the system observable and safe to run: degradation modes, the ledger audit chain, tracing, service-level indicators, alarms and the requirements coverage audit.</p>
+        <table>
+          <tbody>
+            <tr><th>Built in</th><td>Split 13.</td></tr>
+            <tr><th>Key files</th><td><code>mode.ts</code>, <code>audit-verify.ts</code>, <code>export.ts</code>, <code>tracing.ts</code>, <code>sli.ts</code>, <code>alarms.ts</code>, <code>coverage.ts</code>, <code>consumer.ts</code>, <code>api-plugin.ts</code>, <code>readiness.ts</code>, <code>ops-db.ts</code>, <code>routes.ts</code>; migrations <code>0019</code>, <code>0020</code>, <code>0021</code>, <code>0024</code></td></tr>
+            <tr><th>Main exports</th><td><code>observabilityPlugin</code>, <code>degradationPlugin</code>, <code>classifyRoute</code>, <code>ROUTE_CLASSES</code>, <code>setMode</code>, <code>currentMode</code>, <code>refreshMode</code>, <code>verifyLedgerAuditChain</code>, <code>verifyAllLedgerAuditChains</code>, <code>verifyAuditCompleteness</code>, <code>exportLedgerMutationsHour</code>, <code>startSpanFlusher</code>, <code>startSloFlusher</code>, <code>availability</code>, <code>raiseAlarm</code>, <code>evaluateMetricAlarms</code>, <code>ALARM_CATALOGUE</code>, <code>checkCoverage</code>, <code>loadCoverageMap</code>, <code>consumeObservabilityOnce</code>, <code>ensureOpsQueue</code>, <code>readinessRoutes</code>, <code>opsRoutes</code>, <code>instrumentPostEntries</code>, <code>auditReaderQuery</code>, <code>opsQuery</code></td></tr>
+            <tr><th>Depends on</th><td>21 packages: every package except idempotency and requests. Its <code>src/</code> imports only auth, config, core, db, outbox and rails. Libraries: <code>@aws-sdk/client-s3</code>, <code>@aws-sdk/client-sqs</code>, <code>fastify</code>, <code>fastify-plugin</code>, <code>yaml</code>.</td></tr>
+            <tr><th>Used by</th><td>No package. Services api, ledger and ops.</td></tr>
+          </tbody>
+        </table>
+        <h4>Walkthrough: degradation modes</h4>
+        <p>The system has three modes, stored in the single-row table <code>ops_degradation_mode</code>: <code>full</code>, <code>read_only</code> and <code>outage</code>. <code>setMode</code> changes it as the <code>wallet_ops</code> role and enqueues <code>ops.mode_changed</code>. Going down may skip a step; going straight from <code>outage</code> to <code>full</code> is refused.</p>
+        <ul>
+          <li><strong>At the edge.</strong> <code>degradationPlugin</code> sorts every route into a class: <code>correction</code> (support, ops, webhooks, admin, refunds), <code>read</code> (GETs), <code>money_move</code> (top-ups, withdrawals, transfers, payments and the like) or <code>mutation_nonfinancial</code>. An unknown route counts as <code>money_move</code>. In <code>read_only</code>, money moves get 503 <code>service_read_only</code>; in <code>outage</code>, everything but corrections gets 503 <code>service_unavailable</code>.</li>
+          <li><strong>In the database.</strong> Migration <code>0021</code> adds a guard that a code path cannot skip:</li>
+        </ul>
+        <pre><code>CREATE FUNCTION ops_read_only_guard() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE m text;
+BEGIN
+  -- A correction always passes. A degraded system must never be prevented from fixing
+  -- itself — exactly the bypass 10 established for freezes.
+  IF NEW.reverses_ref_id IS NOT NULL THEN RETURN NEW; END IF;
+  SELECT mode INTO m FROM ops_degradation_mode WHERE id = 1;
+  IF m IS NOT NULL AND m &lt;&gt; 'full' THEN
+    RAISE EXCEPTION 'system is in % mode; new money movement is blocked', m USING ERRCODE = '55006';
+  END IF;
+  RETURN NEW;
+END $$;
+
+CREATE TRIGGER ledger_entries_read_only_guard BEFORE INSERT ON ledger_entries
+  FOR EACH ROW EXECUTE FUNCTION ops_read_only_guard();</code></pre>
+        <h4>Walkthrough: the audit chain the application cannot write</h4>
+        <p>Every insert into <code>ledger_entries</code>, and every change to an account's balance, pending amount or status, appends a row to <code>audit.ledger_mutations</code>. Each row stores the hash of the previous row in its chain, so editing or deleting any row breaks every hash after it. A <code>SECURITY DEFINER</code> trigger computes the chain:</p>
+        <pre><code>  SELECT m.chain_seq, m.record_hash INTO prev FROM audit.ledger_mutations m
+   WHERE m.chain_key = NEW.chain_key ORDER BY m.chain_seq DESC LIMIT 1;
+  NEW.chain_seq   := COALESCE(prev.chain_seq, 0) + 1;
+  NEW.prev_hash   := COALESCE(prev.record_hash, repeat('0', 64));
+  NEW.record_hash := encode(public.digest(NEW.prev_hash || audit.canonical_mutation(NEW), 'sha256'), 'hex');</code></pre>
+        <p>The grants make the application role powerless over it:</p>
+        <pre><code>REVOKE ALL ON audit.ledger_mutations FROM PUBLIC;
+GRANT SELECT ON audit.ledger_mutations TO wallet_audit_reader;</code></pre>
+        <ul>
+          <li><code>app_rw</code> gets nothing: it cannot read, write or even see the table. The triggers run as the schema owner. Further triggers reject UPDATE, DELETE and TRUNCATE.</li>
+          <li>The actor is derived from the transaction settings that <code>withTransaction</code> sets (see <a href="#pkg-db">db</a>): a user (<code>usr_</code>), an agent (<code>agt_</code>), the system, or <code>unattributed</code>.</li>
+          <li>Migration <code>0024</code> turned these triggers into deferred constraint triggers that fire at COMMIT. Postgres SERIALIZABLE tracks index reads per page, so appends to different chains whose heads shared a page were cancelling each other with <code>40001</code>.</li>
+          <li>The ops service verifies every chain every 6 hours as <code>wallet_audit_reader</code> and raises the alarm <code>audit_chain_broken</code> on a mismatch. <code>exportLedgerMutationsHour</code> copies each hour as NDJSON to S3 under <code>audit-ledger/</code>.</li>
+        </ul>
+        <h4>The rest of the package</h4>
+        <ul>
+          <li><strong>Tracing.</strong> Spans are buffered in process and flushed by <code>startSpanFlusher</code>; <code>/ops/traces/:correlationId</code> shows one request's trail.</li>
+          <li><strong>SLIs.</strong> Availability targets are 0.9995 for <code>api</code> and 0.9999 for <code>ledger_write</code>, measured in per-minute buckets.</li>
+          <li><strong>Alarms.</strong> <code>ALARM_CATALOGUE</code> lists each alarm with its runbook; <code>evaluateMetricAlarms</code> runs every minute in the ops service.</li>
+          <li><strong>Coverage audit.</strong> <code>npm run coverage:audit</code> runs <code>infra/coverage/audit.ts</code>. It loads <code>infra/coverage/requirements.yaml</code>, reads the requirement ids from <code>requirements.md</code>, checks them against the test report <code>.vitest-report.json</code>, and fails the build on any gap that is not declared.</li>
+          <li><strong>Ops events.</strong> One EventBridge rule on source <code>wallet</code> feeds the <code>ops-observability</code> queue.</li>
+          <li><strong>Routes.</strong> <code>/ops/mode</code>, <code>/ops/mode/history</code>, <code>/ops/availability</code>, <code>/ops/traces/:correlationId</code>, <code>/ops/coverage</code>, <code>/ops/audit/ledger</code>, <code>/ops/audit/chain</code>, plus <code>/livez</code> (touches no dependency) and <code>/readyz</code> (checks the listed dependencies).</li>
+          <li><code>instrumentPostEntries</code> is exported, but only its tests call it.</li>
+        </ul>
+        <p class="src">Source: <code>packages/observability/src/mode.ts</code>, <code>packages/observability/src/audit-verify.ts</code>, <code>packages/observability/src/export.ts</code>, <code>packages/observability/src/sli.ts</code>, <code>packages/observability/src/coverage.ts</code>, <code>packages/observability/src/readiness.ts</code>, <code>infra/migrations/0019_audit_ledger_mutations.sql</code>, <code>infra/migrations/0021_read_only_guard.sql</code>, <code>infra/migrations/0024_audit_triggers_at_commit.sql</code>, <code>infra/coverage/audit.ts</code></p>
+      </section>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="services">
+      <h2>Services</h2>
+      <p>A service is a thin <code>src/main.ts</code> that wires packages together. No business logic lives in a service. Every service calls <code>initConfig()</code> and <code>startMetricsEmitter()</code> at start-up and shuts down cleanly on <code>SIGTERM</code> or <code>SIGINT</code>: it stops its loops, closes the server and the database pool, and disposes the config.</p>
+
+      <section id="services-summary">
+        <h3>At a glance</h3>
+        <table>
+          <thead><tr><th>Service</th><th>Start command</th><th>HTTP</th><th>Main job</th></tr></thead>
+          <tbody>
+            <tr><td><a href="#svc-api">api</a></td><td><code>npm run start:api</code></td><td>Yes</td><td>KYC, top-ups and withdrawals, merchant payments, requests, hot-write status, cards</td></tr>
+            <tr><td><a href="#svc-ledger">ledger</a></td><td><code>npm run start:ledger</code></td><td>Yes</td><td>P2P transfers, wallet balance, hold expiry</td></tr>
+            <tr><td><a href="#svc-funding-sources">funding-sources</a></td><td><code>npm run start:funding-sources</code></td><td>Yes</td><td>Linking bank accounts and cards; the rail simulator pump</td></tr>
+            <tr><td><a href="#svc-saga-worker">saga-worker</a></td><td><code>npm run start:saga-worker</code></td><td>No</td><td>Drives top-up, cash-out and payout sagas</td></tr>
+            <tr><td><a href="#svc-outbox-publisher">outbox-publisher</a></td><td><code>npm run start:outbox-publisher</code></td><td>No</td><td>Publishes outbox events to EventBridge</td></tr>
+            <tr><td><a href="#svc-risk-scorer">risk-scorer</a></td><td><code>npm run start:risk-scorer</code></td><td>No</td><td>Scores completed movements after the fact</td></tr>
+            <tr><td><a href="#svc-hot-accounts">hot-accounts</a></td><td><code>npm run start:hot-accounts</code></td><td>No</td><td>Applies queued hot-account writes; promotes and demotes</td></tr>
+            <tr><td><a href="#svc-ops">ops</a></td><td><code>npm run start:ops</code></td><td>Yes</td><td>Degradation mode, audit verification and export, alarms</td></tr>
+            <tr><td><a href="#svc-read-api">read-api</a></td><td>No script</td><td>Yes</td><td>History search, notifications, statements</td></tr>
+            <tr><td><a href="#svc-read-indexer">read-indexer</a></td><td>No script</td><td>No</td><td>Indexes events into OpenSearch; builds statements</td></tr>
+            <tr><td><a href="#svc-notifier">notifier</a></td><td>No script</td><td>No</td><td>Sends notifications</td></tr>
+            <tr><td><a href="#svc-support">support</a></td><td>No script</td><td>Yes</td><td>Disputes, reversals, freezes, issuer chargebacks</td></tr>
+            <tr><td><a href="#svc-reconciliation">reconciliation</a></td><td>No script</td><td>Yes</td><td>Settlement ingest, matching, breaks</td></tr>
+          </tbody>
+        </table>
+        <div class="tip"><strong>Tip</strong><p>Every script is <code>node --env-file=.env services/&lt;name&gt;/src/main.ts</code>. A service without a script runs the same way, for example <code>node --env-file=.env services/read-api/src/main.ts</code>.</p></div>
+        <div class="note"><strong>Ports</strong><p>Every HTTP service listens on <code>0.0.0.0</code> at the port in <code>PORT</code>, which defaults to 3000 (also the value in <code>.env.example</code>). They all read the same variable, so two HTTP services started with the same <code>.env</code> collide. Give the second its own port, for example <code>PORT=3001 npm run start:ledger</code>; Node's <code>--env-file</code> does not override a variable already set in the environment. Every HTTP service answers <code>/healthz</code>; api, ledger and ops also answer <code>/livez</code> and <code>/readyz</code>.</p></div>
+        <p class="src">Source: <code>package.json</code> (scripts), <code>services/*/src/main.ts</code>, <code>packages/config/src/env.ts</code>, <code>.env.example</code></p>
+      </section>
+
+      <section id="svc-api">
+        <h3>api</h3>
+        <p>The main HTTP edge. Start with <code>npm run start:api</code>; HTTP on <code>PORT</code>.</p>
+        <ul>
+          <li>Start-up: creates the hot-write queues, registers <code>finalizeQueuedCapture</code> as the <code>merchant_capture</code> finalizer, starts the hot-account snapshot refresh, builds the KYC dependencies (<code>providerFromConfig()</code>, <code>screenerFromConfig()</code>, <code>systemClock</code>), loads the risk rules (<code>createRuleConfigCache().start()</code>) and creates the real risk gate, and starts the span and SLO flushers.</li>
+          <li>Routes, in order: <code>observabilityPlugin</code>, <code>readinessRoutes</code> (checks Postgres and DynamoDB), <code>kycRoutes</code>, <code>moneyMovementRoutes</code>, <code>merchantPaymentRoutes</code>, <code>requestRoutes</code> (with <code>p2pIdentityGate</code>), <code>hotAccountRoutes</code>, <code>cardRoutes</code> (with <code>cardProcessorFromConfig()</code>).</li>
+          <li>Every 5 seconds: the KYC verdict poller, <code>sweepAbandonedUploads</code>, <code>syncMerchantKybStatus</code>, <code>expireStale</code> (payment intents), <code>syncPayoutStates</code>, <code>sweepExpiredRequests</code> and <code>expireCardAuthorizations</code>.</li>
+          <li>Every 60 seconds: <code>runBatch</code>, the daily merchant payout batch. A unique row per merchant and date is its only guard.</li>
+        </ul>
+        <p class="src">Source: <code>services/api/src/main.ts</code></p>
+      </section>
+
+      <section id="svc-ledger">
+        <h3>ledger</h3>
+        <p>The ledger write path. Start with <code>npm run start:ledger</code>; HTTP on <code>PORT</code>.</p>
+        <ul>
+          <li>Start-up: creates the hot-write queues, starts the hot-account snapshot refresh, loads the risk rules and creates the real risk gate (start-up fails if the rule table is empty), creates <code>p2pIdentityGate</code>, and starts the span and SLO flushers.</li>
+          <li>Routes: <code>observabilityPlugin</code>, <code>readinessRoutes</code> (checks Postgres, DynamoDB and Redis), and <code>ledgerRoutes</code> with the risk gate, identity gate, a hot router (<code>routeFor</code>, <code>postRouted</code>, <code>recordContention</code>, <code>invalidateBalances</code>) and <code>getBalanceCached</code> for <code>GET /v1/wallets/me</code>.</li>
+          <li>Every 30 seconds, the hold-expiry sweeper: <code>claimExpiredHolds</code> in one serializable transaction, then <code>releaseHold(tx, id, 'expired')</code> for each hold in its own serializable transaction.</li>
+        </ul>
+        <p class="src">Source: <code>services/ledger/src/main.ts</code></p>
+      </section>
+
+      <section id="svc-funding-sources">
+        <h3>funding-sources</h3>
+        <p>Start with <code>npm run start:funding-sources</code>; HTTP on <code>PORT</code>.</p>
+        <ul>
+          <li>Chooses the rail clock (<code>makeTestRailClock()</code> when <code>RAIL_CLOCK=test</code>, otherwise <code>SystemRailClock</code>) and the bank and card rails (simulated or log, from config).</li>
+          <li>Routes: <code>fundingSourceRoutes({ bank, card, clock })</code>.</li>
+          <li>When either rail is simulated, runs <code>pumpOnce</code> every 25 ms to advance the simulator. Several processes can pump safely because the pump uses <code>SKIP LOCKED</code>.</li>
+        </ul>
+        <p class="src">Source: <code>services/funding-sources/src/main.ts</code></p>
+      </section>
+
+      <section id="svc-saga-worker">
+        <h3>saga-worker</h3>
+        <p>Start with <code>npm run start:saga-worker</code>; no HTTP.</p>
+        <ul>
+          <li>Chooses the rail clock and rails the same way as funding-sources.</li>
+          <li>Loops every 250 ms: <code>drainWebhookEvents()</code>, then <code>runDueSagas({ bank, card })</code>.</li>
+        </ul>
+        <p class="src">Source: <code>services/saga-worker/src/main.ts</code></p>
+      </section>
+
+      <section id="svc-outbox-publisher">
+        <h3>outbox-publisher</h3>
+        <p>Start with <code>npm run start:outbox-publisher</code>; no HTTP.</p>
+        <ul>
+          <li>Runs <code>runPublisher({ signal })</code> until a shutdown signal aborts it. On abort, the batch in flight finishes claim, publish and mark before the process exits.</li>
+        </ul>
+        <p class="src">Source: <code>services/outbox-publisher/src/main.ts</code></p>
+      </section>
+
+      <section id="svc-risk-scorer">
+        <h3>risk-scorer</h3>
+        <p>Start with <code>npm run start:risk-scorer</code>; no HTTP.</p>
+        <ul>
+          <li>Creates the risk queues and the EventBridge rule (<code>ensureRiskQueues</code>), then loops on <code>consumeOnce({ scorer: new RulesScorer() })</code>, pausing one second after a failed round.</li>
+        </ul>
+        <p class="src">Source: <code>services/risk-scorer/src/main.ts</code></p>
+      </section>
+
+      <section id="svc-hot-accounts">
+        <h3>hot-accounts</h3>
+        <p>Start with <code>npm run start:hot-accounts</code>; no HTTP. Any number of identical copies can run; the FIFO queue keeps each group in order.</p>
+        <ul>
+          <li>Start-up: creates the hot-write queues, registers the <code>merchant_capture</code> finalizer, starts the snapshot refresh.</li>
+          <li>Every 30 seconds: <code>evaluateContention</code>, <code>evaluateDemotions</code>, <code>updateHotGauges</code>. On the configured recovery interval: <code>sweepUnsentHotWrites</code>. Hourly: <code>sweepTerminalHotWrites</code>.</li>
+          <li>Main loop: <code>consumeHotWritesOnce({ waitSeconds: 20 })</code>.</li>
+        </ul>
+        <p class="src">Source: <code>services/hot-accounts/src/main.ts</code></p>
+      </section>
+
+      <section id="svc-ops">
+        <h3>ops</h3>
+        <p>Split 13's operations service. Start with <code>npm run start:ops</code>; HTTP on <code>PORT</code>. It uses the <code>wallet_ops</code> role, and <code>wallet_audit_reader</code> for audit reads. It holds no ledger grant.</p>
+        <ul>
+          <li>Start-up: creates the ops queue and the audit export bucket, starts the span and SLO flushers.</li>
+          <li>Routes: <code>observabilityPlugin</code>, <code>readinessRoutes</code> (checks Postgres), <code>opsRoutes</code>.</li>
+          <li>Every 6 hours: verifies all ledger audit chains (alarm <code>audit_chain_broken</code> on failure) and checks the last 24 hours for unattributed changes (<code>audit_unattributed</code>).</li>
+          <li>Every 60 seconds: <code>evaluateMetricAlarms</code>. Hourly: <code>exportLedgerMutationsHour</code> for the previous hour, and <code>sweepOps</code>.</li>
+          <li>Main loop: <code>consumeObservabilityOnce({ waitSeconds: 5 })</code>.</li>
+        </ul>
+        <p class="src">Source: <code>services/ops/src/main.ts</code></p>
+      </section>
+
+      <section id="svc-read-api">
+        <h3>read-api</h3>
+        <p>No npm script; run <code>node --env-file=.env services/read-api/src/main.ts</code>. HTTP on <code>PORT</code>.</p>
+        <ul>
+          <li>Start-up: <code>ensureMonthlyIndices()</code>.</li>
+          <li>Routes: <code>historyRoutes()</code>, <code>notificationRoutes()</code>, <code>statementRoutes()</code>.</li>
+          <li>OpenSearch is used only here and in the indexer, so a search outage stays away from the money path. In a deployed environment it connects as <code>read_side_ro</code>.</li>
+        </ul>
+        <p class="src">Source: <code>services/read-api/src/main.ts</code></p>
+      </section>
+
+      <section id="svc-read-indexer">
+        <h3>read-indexer</h3>
+        <p>No npm script; run <code>node --env-file=.env services/read-indexer/src/main.ts</code>. No HTTP.</p>
+        <ul>
+          <li>Start-up: <code>ensureReadSideQueues()</code>, <code>ensureMonthlyIndices()</code>, <code>ensureStatementsBucket()</code>.</li>
+          <li>Loop: <code>consumeIndexerOnce({ waitSeconds: 5 })</code>, and <code>runStatementJobs</code> at most every 5 seconds.</li>
+        </ul>
+        <p class="src">Source: <code>services/read-indexer/src/main.ts</code></p>
+      </section>
+
+      <section id="svc-notifier">
+        <h3>notifier</h3>
+        <p>No npm script; run <code>node --env-file=.env services/notifier/src/main.ts</code>. No HTTP.</p>
+        <ul>
+          <li>Uses <code>LogNotificationProvider</code>. Loop: <code>consumeNotifierOnce(provider, { waitSeconds: 5 })</code>, and <code>sweepDueNotifications</code> at most every 10 seconds (messages held back by quiet hours).</li>
+          <li>It is a separate process so that its role, <code>notifier_rw</code>, can have no grant on any ledger table, and nothing it imports can post.</li>
+        </ul>
+        <p class="src">Source: <code>services/notifier/src/main.ts</code></p>
+      </section>
+
+      <section id="svc-support">
+        <h3>support</h3>
+        <p>No npm script; run <code>node --env-file=.env services/support/src/main.ts</code>. HTTP on <code>PORT</code>.</p>
+        <ul>
+          <li>Start-up: <code>ensureSupportQueues()</code>, <code>ensureAuditExportBucket()</code>, and <code>registerSagaSnapshot(listActiveSagasForAccount)</code>, so a freeze records which sagas were in flight.</li>
+          <li>Routes: <code>supportRoutes()</code> and <code>chargebackRoutes({ processor: cardProcessorFromConfig() })</code>.</li>
+          <li>Every 5 seconds: <code>consumeChargebacksOnce</code>, <code>sweepDisputeDeadlines</code>, <code>sweepReversalApprovals</code> and <code>sweepChargebacks</code>. Hourly: <code>exportAuditHour</code> for the previous hour.</li>
+        </ul>
+        <p class="src">Source: <code>services/support/src/main.ts</code></p>
+      </section>
+
+      <section id="svc-reconciliation">
+        <h3>reconciliation</h3>
+        <p>No npm script; run <code>node --env-file=.env services/reconciliation/src/main.ts</code>. HTTP on <code>PORT</code>.</p>
+        <ul>
+          <li>Routes: <code>reconRoutes()</code>.</li>
+          <li>Every 60 seconds: when the business date of yesterday (<code>toBusinessDate</code>) changes, runs <code>runNightlyIngest({ businessDate })</code> and an incremental <code>runDriftCheck</code>. Every tick also runs <code>sweepStalePending</code>, <code>sweepUnsettledCardTransactions</code> and <code>sweepAgedBreaks</code>. Every entry point is idempotent, so a missed tick heals on the next one.</li>
+        </ul>
+        <p class="src">Source: <code>services/reconciliation/src/main.ts</code></p>
+      </section>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="third-party">
+      <h2>Third-party libraries</h2>
+      <p>The project uses few libraries. Several things that usually need one are done with Node's built-in modules instead: JWT signing, HMAC signatures, hashing and KYC encryption use <code>node:crypto</code>, and OpenSearch is called with plain <code>fetch</code>.</p>
+      <table>
+        <thead><tr><th>Library</th><th>Version</th><th>Declared by</th><th>What the project uses it for</th></tr></thead>
+        <tbody>
+          <tr><td><code>fastify</code></td><td>^5.10.0</td><td>auth, http and most feature packages</td><td>The HTTP server. <code>buildServer</code> creates it, and each package exports its routes as a Fastify plugin.</td></tr>
+          <tr><td><code>fastify-plugin</code></td><td>^5.0.1 (observability ^5.0.0)</td><td>auth, http, observability</td><td>Lets a plugin's hooks and decorations apply to the whole server, not just its own scope: <code>authPlugin</code>, <code>requestContextPlugin</code> and the degradation hook.</td></tr>
+          <tr><td><code>pg</code></td><td>^8.22.0</td><td>db (test-support: <code>*</code>)</td><td>The Postgres driver. One pool per process and raw SQL; no ORM.</td></tr>
+          <tr><td><code>pino</code></td><td>^9.13.1</td><td>core</td><td>Structured JSON logs with redaction of sensitive paths.</td></tr>
+          <tr><td><code>redis</code></td><td>^4.7.1</td><td>config, hot-accounts, risk</td><td>The Redis client behind <code>redis()</code>: risk counters and subject state, the hot-account balance cache, the history page-one cache and the KYC screening cache.</td></tr>
+          <tr><td><code>yaml</code></td><td>^2.6.0</td><td>observability</td><td>Reads <code>infra/coverage/requirements.yaml</code> for the coverage audit.</td></tr>
+          <tr><td><code>@aws-sdk/client-dynamodb</code>, <code>@aws-sdk/lib-dynamodb</code>, <code>@aws-sdk/util-dynamodb</code></td><td>^3.907.0</td><td>config, idempotency, test-support; the root lists the DynamoDB client as a dev dependency for <code>infra/bootstrap.ts</code></td><td>The <code>IdempotencyKeys</code> table. <code>lib-dynamodb</code> is the document client; <code>unmarshall</code> from <code>util-dynamodb</code> reads the raw item returned by a failed conditional write.</td></tr>
+          <tr><td><code>@aws-sdk/client-eventbridge</code></td><td>^3.907.0</td><td>config, outbox; root (dev) for <code>infra/bootstrap.ts</code></td><td><code>PutEvents</code> from the outbox publisher to the <code>wallet-events</code> bus, and the rules that route events to SQS queues.</td></tr>
+          <tr><td><code>@aws-sdk/client-sqs</code></td><td>^3.907.0</td><td>config, hot-accounts, notifications, observability, risk</td><td>The queues: <code>risk-scoring</code>, <code>read-side-index</code>, <code>read-side-notify</code>, <code>support-chargebacks</code>, <code>ops-observability</code> and <code>wallet-hot-writes.fifo</code>, each with a dead-letter queue.</td></tr>
+          <tr><td><code>@aws-sdk/client-s3</code></td><td>^3.907.0</td><td>config, kyc, observability, rails, reconciliation, statements, support-ops</td><td>Buckets for KYC documents, settlement files, statements, audit exports and dispute evidence.</td></tr>
+          <tr><td><code>@aws-sdk/s3-presigned-post</code></td><td>^3.907.0</td><td>kyc</td><td>Direct document uploads from the client to S3 under a size, type and encryption policy.</td></tr>
+          <tr><td><code>@aws-sdk/s3-request-presigner</code></td><td>^3.907.0 (root ^3.1101.0)</td><td>statements, support-ops, and the root <code>dependencies</code></td><td>Time-limited links: statement downloads (15 minutes) and dispute evidence.</td></tr>
+          <tr><td><code>@aws-sdk/client-kms</code></td><td>^3.907.0</td><td>config, kyc</td><td>KYC envelope encryption: data keys from KMS.</td></tr>
+          <tr><td><code>@aws-sdk/client-secrets-manager</code></td><td>^3.907.0</td><td>config</td><td>Resolves <code>secretsmanager://</code> references for the five secrets at start-up.</td></tr>
+          <tr><td><code>@aws-sdk/client-sns</code></td><td>^3.907.0</td><td>config</td><td>Config builds an <code>sns()</code> client. No other source file uses it.</td></tr>
+          <tr><td><code>@aws-sdk/types</code></td><td>^3.900.0</td><td>config</td><td>Credential types for the client settings.</td></tr>
+          <tr><td><code>typescript</code></td><td>^5.8.3</td><td>root (dev)</td><td>Type checking only, with <code>tsc --noEmit</code>.</td></tr>
+          <tr><td><code>vitest</code></td><td>^3.2.4</td><td>root (dev), test-support</td><td>The test runner. test-support uses its <code>beforeAll</code> and <code>afterAll</code> hooks.</td></tr>
+          <tr><td><code>eslint</code>, <code>@typescript-eslint/parser</code></td><td>^9.39.0, ^8.46.0</td><td>root (dev)</td><td>The lint fences. The parser lets ESLint read TypeScript.</td></tr>
+          <tr><td><code>@types/node</code>, <code>@types/pg</code></td><td>^24.13.3, ^8.11.10</td><td>root (dev), db (dev)</td><td>Type definitions for Node's built-in modules and for <code>pg</code>.</td></tr>
+        </tbody>
+      </table>
+      <div class="note"><strong>Note</strong><p>Docker images are not npm libraries: Postgres 16, LocalStack, Redis 7 and OpenSearch 2 are described on <a href="docker.html">Docker</a>.</p></div>
+      <p class="src">Source: <code>package.json</code>, <code>packages/*/package.json</code>, <code>packages/config/src/aws.ts</code>, <code>packages/config/src/env.ts</code>, <code>packages/history/src/os-client.ts</code>, <code>packages/auth/src/jwt.ts</code>, <code>infra/compose.yaml</code></p>
+    </section>
+  </main>
+</div>
+
+<footer class="site">Digital Wallet guide · generated from the code on <code>main</code> · <a href="index.html">Back to the start</a></footer>
+<script src="assets/guide.js"></script>
+</body>
+</html>

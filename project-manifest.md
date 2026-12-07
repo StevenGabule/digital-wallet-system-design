@@ -32,7 +32,7 @@ No mobile or web client.
 ## 1. What is being built
 
 A custodial fiat wallet — a double-entry ledger that never loses a cent, wrapped in transfers
-that feel instant. Thirteen v1 splits plus v2 extensions (14, card issuing; 15, card settlement), one dependency
+that feel instant. Thirteen v1 splits plus v2 extensions (14, card issuing; 15, card settlement; 16, card chargebacks), one dependency
 graph, one non-negotiable: **correctness on the ledger is never traded for anything.**
 
 ---
