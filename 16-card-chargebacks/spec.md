@@ -47,8 +47,9 @@ the network's own id, posted once, and settled by 15's report like any other car
 
 The load-bearing claims:
 
-1. **A card purchase is charged back at most once, and never for more than was captured.** Proven
-   with `Promise.all`, not with sequential calls.
+1. **A card purchase is charged back at most once, and never for more than the cardholder still has
+   at stake:** the capture, less the refunds the network linked to its authorization. Proven with
+   `Promise.all`, not with sequential calls.
 2. **Every cent the cardholder receives or returns is a card movement with a network id.** 15
    therefore settles it, and `card_settlement` stays equal to captures plus representments minus
    refunds minus chargebacks, over the movements the network has not yet settled.
@@ -64,10 +65,10 @@ The load-bearing claims:
 | Area | Detail |
 |---|---|
 | Intake | 10's `POST /v1/disputes` on a card purchase's `ref_id` opens a dispute with the new source `cardholder`. Same route, same evidence upload, same agent queue |
-| Filing | An agent requests a chargeback on the dispute. Four-eyes at or above 10's threshold. Filed through `CardIssuingProcessor.fileChargeback`, inside the network's filing window |
+| Filing | An agent requests a chargeback on the dispute, for at most the chargeable amount (§6.3). Four-eyes at or above 10's threshold. Filed through `CardIssuingProcessor.fileChargeback`, inside the network's filing window |
 | Postings | The chargeback credit, receivable first (§6.4). The representment debit, in 14's clearing shape (§6.5) |
 | Network messages | `chargeback.representment` on 14's `POST /webhooks/card-issuing` |
-| Lifecycle | 10's dispute statuses, with a transition table for the `cardholder` source. 10's deadline sweeper learns the filing and representment windows |
+| Lifecycle | 10's dispute statuses, with a transition table for the `cardholder` source. 10's deadline sweeper learns the filing and representment windows, and its notices fire once (§3.3) |
 | Settlement | 15's report gains `chargeback` and `representment` lines and two trailer totals. The matcher pairs them by kind |
 | Guard | 10's reversal planning refuses any `ref_id` that has a `card_transactions` row |
 | Ledger | Transaction types `card_chargeback` and `card_representment`. Card movement kinds `chargeback` and `representment` |
@@ -118,10 +119,10 @@ One row per chargeback, from the agent's request until the network's last word.
 | Column | Type | Rule |
 |---|---|---|
 | `id` | `text` PK | `icb_` + 16 base32, minted at request. It is the processor's idempotency key |
-| `dispute_id` | `text` | `NOT NULL UNIQUE REFERENCES disputes(id)`: one chargeback per dispute |
-| `capture_txn_id` | `text` | `NOT NULL UNIQUE REFERENCES card_transactions(id)`: one chargeback per purchase, ever |
+| `dispute_id` | `text` | `NOT NULL REFERENCES disputes(id)`; unique among live rows: one live chargeback per dispute |
+| `capture_txn_id` | `text` | `NOT NULL REFERENCES card_transactions(id)`; unique among live rows: one live chargeback per purchase |
 | `card_id`, `user_id` | `text` | Copied from the capture |
-| `amount_cents` | `bigint` | `> 0`. At most the capture's amount, checked under the capture lock (§6.3) |
+| `amount_cents` | `bigint` | `> 0`. At most the chargeable amount: the capture, less the refunds linked to its authorization and the live chargebacks on its other captures. Checked at request and again at approval (§6.3) |
 | `reason` | `text` | `fraud` \| `not_received` \| `not_as_described` \| `duplicate` \| `incorrect_amount` \| `credit_not_processed`. The processor maps it to the network's reason code |
 | `status` | `text` | `pending_approval` \| `approved` \| `filed` \| `represented` \| `rejected` \| `network_declined` \| `expired` |
 | `requires_approval` | `boolean` | `NOT NULL`, fixed at request time (10's rule: the threshold cannot be lowered later to slip a request through) |
@@ -142,6 +143,15 @@ Constraints copied from 10's `reversal_requests`, so four-eyes holds at the stor
 - `icb_filed_shape` and `icb_represented_shape`: the network columns are set exactly when the status
   says so.
 
+A row is **live** while it is `pending_approval`, `approved`, `filed` or `represented`. The two
+uniqueness rules are partial unique indexes over live rows, `icb_one_live_per_dispute` and
+`icb_one_live_per_capture`:
+- A `rejected`, `expired` or `network_declined` row stays as history and blocks nothing. An agent can
+  request again on the same dispute: at the amount an approver asked for, after an approval lapsed, or
+  with the reason the network wanted.
+- `filed` and `represented` stay live for good, so a purchase reaches the network at most once (one
+  round, §2).
+
 ### 3.3 `disputes` learns the source
 
 | Change | Detail |
@@ -149,6 +159,7 @@ Constraints copied from 10's `reversal_requests`, so four-eyes holds at the stor
 | `disputes_cardholder_shape` | `source <> 'cardholder' OR (claimant_user_id IS NOT NULL AND respond_by_at IS NOT NULL)`. Added `NOT VALID` in 0033, validated in 0034 |
 | `disputes_one_live_cardholder_claim` | Unique `(subject_ref_id, claimant_user_id) WHERE source = 'cardholder' AND status <> 'closed'`, the twin of 10's customer index. A repeat `POST /v1/disputes` returns the existing dispute |
 | `disputes_cardholder_deadline_sweep` | Index on `respond_by_at WHERE source = 'cardholder' AND status IN ('open', 'under_review', 'evidence_submitted')` |
+| `deadline_warned_at`, `window_missed_at` | `timestamptz`, NULL until the notice is sent. Each deadline notice is sent by an `UPDATE … WHERE <marker> IS NULL RETURNING` in the transaction that enqueues its event, so it fires once. `deadline_warned_at` also serves 10's `network` disputes, whose warning re-fires on every tick today; this split fixes that (review Q3, plan D13) |
 
 A cardholder dispute's `respond_by_at` always holds **the next date the network imposes**:
 - before filing, the last day a chargeback can be filed (the capture's date plus
@@ -197,13 +208,16 @@ interface CardIssuingProcessor {
 
 `receiveNetworkMessage` (14) gains the message type `chargeback.representment`:
 `{ networkCaseId, disputedNetworkTxnId, networkTxnId, amountCents, reasonCode }`. The network driver
-gains `representChargeback(...)`, which signs and sends it.
+gains `representChargeback(...)`, which signs and sends it. 14's refund handler emits
+`card.issuer_chargeback.refund_after_filing` when the refund's authorization has a live chargeback
+(§6.3).
 
 `@app/support-ops` (10), changed in place:
 - `openCustomerDispute` opens a `cardholder` dispute when the `ref_id` belongs to a `capture` or
   `force_capture` card movement.
 - `planReversal` and `requestReversal` refuse any card movement's `ref_id` (§6.7).
 - `transitionDispute` and `sweepDisputeDeadlines` gain the §6.2 rows.
+- The agent dispute view gains `unlinkedRefunds` (§5).
 
 `@app/reconciliation` and `@app/cards` (15), changed in place: `IssuerSettlementLine.type` gains
 `'chargeback' | 'representment'`; the parser, renderer and matcher follow §6.6.
@@ -224,15 +238,21 @@ transaction, and every route with a body mounts `panGuard()`.
 
 | Route | Scope | Request | Response | Errors |
 |---|---|---|---|---|
-| `POST /support/disputes/:id/chargeback` | `support:dispute:write` | `{ amountCents?, reason }`; `Idempotency-Key` required | `201 { chargebackId, status, requiresApproval }`. `status` is `filed` when it executed at once | `409 not_a_card_dispute`, `409 dispute_not_under_review`, `409 already_charged_back`, `409 chargeback_exceeds_capture`, `409 chargeback_window_expired`, `422 chargeback_declined`, `503 system_read_only`, `503 card_processor_unavailable` |
-| `POST /support/card-chargebacks/:id/approve` | `support:reversal:approve` | `Idempotency-Key` required | `200 { chargebackId, status: 'filed', networkCaseId }` | `403 self_approval_forbidden`, `409 request_not_pending`, `409 request_expired`, `422 chargeback_declined`, `503 system_read_only`, `503 card_processor_unavailable` |
+| `POST /support/disputes/:id/chargeback` | `support:dispute:write` | `{ amountCents?, reason }`; `Idempotency-Key` required | `201 { chargebackId, status, amountCents, requiresApproval }`. `status` is `filed` when it executed at once; `amountCents` is the chargeable amount when the request omits it | `409 not_a_card_dispute`, `409 dispute_not_under_review`, `409 already_charged_back`, `409 chargeback_exceeds_capture`, `409 chargeback_window_expired`, `422 chargeback_declined`, `503 system_read_only`, `503 card_processor_unavailable` |
+| `POST /support/card-chargebacks/:id/approve` | `support:reversal:approve` | `Idempotency-Key` required | `200 { chargebackId, status: 'filed', networkCaseId }` | `403 self_approval_forbidden`, `409 request_not_pending`, `409 request_expired`, `409 chargeback_exceeds_capture`, `422 chargeback_declined`, `503 system_read_only`, `503 card_processor_unavailable` |
 | `POST /support/card-chargebacks/:id/reject` | `support:reversal:approve` | `{ reason }` | `200 { chargebackId, status: 'rejected' }` | `409 request_not_pending` |
 | `GET /support/card-chargebacks` | `support:dispute:read` | `?status=&cursor=` | `200 { chargebacks, nextCursor }` | — |
 | `GET /support/card-chargebacks/:id` | `support:dispute:read` | — | `200 { chargeback, dispute, movements }` | — |
 
 A `503 card_processor_unavailable` leaves the request `approved`, and the tick files it (§6.3); the
-agent does not retry by hand. None of these routes accepts an account, a direction and an amount
-together; every posting derives from the capture's `ref_id`, which keeps 10's route-walk test true.
+agent does not retry by hand. `409 chargeback_exceeds_capture` carries
+`details: { refundedCents, chargeableCents }` on both filing routes (§6.3). None of these routes
+accepts an account, a direction and an amount together; every posting derives from the capture's
+`ref_id`, which keeps 10's route-walk test true.
+
+10's agent view, `GET /support/disputes/:id`, gains `unlinkedRefunds` for a `cardholder` dispute: the
+card's refunds since the capture that carry the capture's merchant name and no authorization. §6.3's
+cap cannot net them, so the agent weighs them and sets `amountCents`.
 
 Route classes (13 §6.4): the two `POST`s that can file are classed with 10's reversal routes. The
 webhook is 14's.
@@ -251,10 +271,14 @@ webhook is 14's.
 | `capture` or `force_capture` | A `cardholder` dispute. Subject = the capture; `amount_cents` = its amount; `respond_by_at` = its date plus `CARD_CHARGEBACK_FILING_DAYS` |
 | `refund`, `chargeback`, `representment` | `409 card_movement_not_disputable` |
 
-10's other guards apply unchanged: the caller owns the wallet leg, the dispute is inside
-`SUPPORT_DISPUTE_FILING_WINDOW_DAYS`, and no live dispute exists. Boot fails if the customer window is
-longer than `CARD_CHARGEBACK_FILING_DAYS`, so a cardholder can never open a dispute the platform can
-no longer file.
+10's other guards apply, with one change: the caller must own the card movement
+(`card_transactions.user_id`), not its wallet leg, because a capture that suspense fronted entirely has
+no wallet leg (plan D6). The dispute must be inside `SUPPORT_DISPUTE_FILING_WINDOW_DAYS`, and no live
+dispute may exist. Boot fails if the customer window is longer than `CARD_CHARGEBACK_FILING_DAYS`, so
+a cardholder can never open a dispute the platform can no longer file.
+
+Intake ignores the card's status. A purchase on a frozen or canceled card stays disputable: a fraud
+dispute usually follows a cancel, and nothing in filing touches the card.
 
 ### 6.2 Lifecycle (source `cardholder`)
 
@@ -277,17 +301,18 @@ Every other pair is `409 illegal_transition`. In particular, 10's generic transi
 move a `cardholder` dispute to `evidence_submitted`; only a filing does. A cardholder dispute closes in
 the same transaction that resolves it, because by then every posting it implies has committed.
 
-**Deadlines.** `sweepDisputeDeadlines` gains two rules for the source:
-- In `open` or `under_review`, it warns at `respond_by_at − 7 days` with 10's
+**Deadlines.** `sweepDisputeDeadlines` gains three rules for the source:
+- In `open` or `under_review`, it warns once at `respond_by_at − 7 days` with 10's
   `dispute.deadline_approaching`.
-- At `respond_by_at` it emits `card.issuer_chargeback.window_missed` and transitions nothing. Filing
-  is then refused with `409 chargeback_window_expired`, and an agent must still resolve the dispute.
-  A missed filing window is the platform's failure, not the cardholder's, so it is not resolved as a
-  loss for anyone automatically.
+- At `respond_by_at` it emits `card.issuer_chargeback.window_missed` once and transitions nothing.
+  Filing is then refused with `409 chargeback_window_expired`, and an agent must still resolve the
+  dispute. A missed filing window is the platform's failure, not the cardholder's, so it is not
+  resolved as a loss for anyone automatically.
 - In `evidence_submitted` at `respond_by_at`, it applies the representment-window row above.
 
-Each transition takes the dispute row `FOR UPDATE` and re-asserts its precondition (10's rule), so a
-re-run on the same tick does nothing.
+Each transition takes the dispute row `FOR UPDATE` and re-asserts its precondition (10's rule), and
+each notice is guarded by its marker (§3.3). A re-run, on the same tick or a later one, therefore
+does nothing.
 
 ### 6.3 Filing
 
@@ -300,16 +325,45 @@ POST /support/disputes/:id/chargeback   (Idempotency-Key; degradation mode check
 tx1 SERIALIZABLE:
   lock the dispute; source = cardholder; status open → under_review, or already under_review
   lock the capture
-  A = amountCents ?? capture.amount;  A ≤ capture.amount;  now < dispute.respond_by_at
+  chargeable = the cap below, from plain reads;  A = amountCents ?? chargeable
+  0 < A ≤ chargeable, else 409 chargeback_exceeds_capture { refundedCents, chargeableCents }
+  now < dispute.respond_by_at, else 409 chargeback_window_expired
   INSERT card_chargebacks: status 'approved' if A < threshold, else 'pending_approval'
-      (the unique dispute_id and capture_txn_id answer a second request with already_charged_back)
-  audit record; enqueueEvent('card.issuer_chargeback.requested')
+      (§3.2's live-row indexes answer a second live request with already_charged_back)
+  audit record, whose 'after' carries refundedCents and chargeableCents
+  enqueueEvent('card.issuer_chargeback.requested')
 COMMIT
 if approved → file(chargebackId)
 ```
 
+**The cap.** A chargeback may claim only what the cardholder still has at stake. With `C` the
+capture's amount and `X` its authorization:
+
+```
+chargeable = max(0, min(C, captured(X) − refunded(X) − chargedBack(X)))
+  captured(X)      the capture and force-capture movements on X
+  refunded(X)      the refund movements on X (14 links a refund when the network names X)
+  chargedBack(X)   the live chargebacks on X's other captures
+```
+
+- `refundedCents` is `refunded(X)` and `chargeableCents` is `chargeable`, in the 409 and in the audit
+  record alike.
+- A movement with no authorization (a force capture whose clearing named none, or named one 14 did
+  not know) has nothing to net: `chargeable = C`.
+- A refund that no authorization links cannot be netted. 10's agent view lists those for the agent to
+  weigh (§5).
+- The reads are plain `SELECT`s. They are race-safe because tx1 is SERIALIZABLE, and so is 14's
+  refund handler, which reads the live chargebacks on its authorization (below). A request and a
+  refund that each miss the other form a read-write cycle, so Postgres aborts one, and its retry sees
+  the other. Two requests on sibling captures of one authorization are serialized the same way.
+
 `approveChargeback` does what 10's approval does (a second agent, in time, with the CHECKs as the
-backstop), commits `approved`, then calls `file`.
+backstop), commits `approved`, then calls `file`. Before it commits, it re-checks the cap the way tx1
+does, SERIALIZABLE with plain reads, because a linked refund can land while a request waits up to 24
+hours for its second agent:
+- A request now over the cap answers `409 chargeback_exceeds_capture` and stays `pending_approval`.
+  The approver rejects it, and a new request for the chargeable amount can follow (§3.2).
+- The approval's audit record carries the re-checked `refundedCents` and `chargeableCents`.
 
 ```
 file(chargebackId):
@@ -335,7 +389,15 @@ commit must therefore converge, not be forgotten. The tick calls `sweepChargebac
 every `approved` row older than one minute through `file`. Because the processor is idempotent on the
 chargeback id, it returns the same answer, and tx2's status check makes the posting happen exactly
 once. Only `pending_approval` rows expire. An `approved` row never does, because the processor may
-already have accepted it.
+already have accepted it. For the same reason, nothing re-checks the cap after approval, neither tx2
+nor the re-drive: the network may already hold the chargeback, and the ledger must follow it.
+
+**Refunds after the request.** When 14's refund handler posts a refund linked to an authorization, it
+reads the live chargebacks on that authorization's captures and emits
+`card.issuer_chargeback.refund_after_filing` for each one, in the refund's transaction. The
+cardholder may then be credited twice until the merchant represents with "credit issued", which is
+the network's remedy; operations watches the event. With the race rule above, every linked refund is
+either netted by a request or reported against it (§9.1 #3).
 
 ### 6.4 The chargeback posting: receivable first
 
@@ -400,6 +462,11 @@ The message's path through `receiveNetworkMessage`:
 | The dispute is already `lost` by the sweeper (a late representment) | Posted anyway: the network has taken the money. The dispute stays closed (terminal), the chargeback → `represented`, and the event carries `late: true` for operations |
 | `R > A` | Posted as sent, and flagged in the event. The network is authoritative over what it moved |
 
+The handler has the shape of 14's other obligation handlers: one SERIALIZABLE transaction inside
+`asObligation` that claims the event, runs the duplicate checks, and only then calls
+`deferIfDegraded` (§6.8). A duplicate and an `ignored` message are therefore answered in every mode;
+only a representment that would post is deferred.
+
 ### 6.6 Settlement through 15's report
 
 The `card_issuing` report gains two record types. Both are matched exactly on the network id plus
@@ -450,16 +517,19 @@ unaffected.
 |---|---|
 | Requesting a chargeback | Refused (`503 system_read_only`) before tx1. Nothing about a case should start in an incident |
 | Filing (request, approval or re-drive) | Refused before the processor is called. A processor acceptance followed by a posting 13's guard refuses would leave the network ahead of the ledger. The row stays `approved`, and the tick files it after recovery |
-| A representment | `503 system_read_only` before the ledger, as 14 does for clearings. The processor retries |
+| A representment | Deferred inside its handler, as 14 defers its other obligations: after the event claim and the duplicate checks, `deferIfDegraded` answers `503 system_read_only`, and the processor retries. Duplicates and `ignored` messages are still answered (§6.5) |
 | Deadline transitions | Run. They write no ledger legs |
 
 13's database guard stays the backstop.
 
 ### 6.9 PAN safety
 
-There is no new PAN surface:
+No new surface can carry a PAN:
 - the processor request carries ids, hashes and an amount;
-- the webhook body is Luhn-scanned by 14's pipeline before it is parsed;
+- the processor's answer never passes the webhook's scans, so `file()` runs 14's `findPanPath` over it
+  before tx2 stores anything (plan D10);
+- the webhook body passes 14's two scans: its raw bytes before the parse, and every parsed value and
+  key after it (14 plan V8);
 - agent request bodies pass `panGuard()`;
 - evidence is 10's S3 objects, referenced by id.
 
@@ -478,6 +548,7 @@ schema walk covers it.
 | `card.issuer_chargeback.represented` | chargebackId, disputeId, txnId, refId, userId, cardId, amountCents, suspenseCents, late, exceedsChargeback | 09 index + notify; 13 when `late` or `exceedsChargeback` |
 | `card.issuer_chargeback.unapplied` | chargebackId, txnId, refId, userId, amountCents | 13 (operations) |
 | `card.issuer_chargeback.window_missed` | disputeId, userId, captureTxnId | 13 (operations) |
+| `card.issuer_chargeback.refund_after_filing` | chargebackId, disputeId, refundCardTxnId, authorizationId, amountCents (the refund's) | 13 (operations) |
 | `card.shortfall.recorded` (14) | on a representment shortfall | 13 |
 | 10's dispute events | `source: 'cardholder'` | 09, 13 |
 
@@ -491,10 +562,10 @@ not a history row.
 
 | # | Situation | Behaviour |
 |---|---|---|
-| 1 | Two agents request a chargeback on one dispute at once | Unique `dispute_id`: one request; the other gets `409 already_charged_back` |
-| 2 | A second dispute on a capture already charged back | Unique `capture_txn_id`: `409 already_charged_back` at request |
-| 3 | Chargeback larger than the capture | `409 chargeback_exceeds_capture`, checked under the capture lock |
-| 4 | Network declines the filing | `network_declined`, nothing posted, the dispute stays `under_review` for an agent |
+| 1 | Two agents request a chargeback on one dispute at once | One live chargeback per dispute (§3.2): one request; the other gets `409 already_charged_back` |
+| 2 | A second dispute on a capture already charged back | One live chargeback per capture (§3.2): `409 already_charged_back` at request |
+| 3 | Chargeback larger than the chargeable amount (§6.3), for instance after a linked refund | `409 chargeback_exceeds_capture` with `refundedCents` and `chargeableCents`, checked in tx1 |
+| 4 | Network declines the filing | `network_declined`, nothing posted, the dispute stays `under_review` for an agent, who may request again (§3.2) |
 | 5 | Processor down while filing | `503`; the row stays `approved`; the tick re-drives with the same id and posts once |
 | 6 | Crash after the processor accepted, before tx2 commits | Same as 5. The re-drive gets the same acceptance, and tx2 posts once |
 | 7 | Approval and a re-drive file at once | Both reach tx2. The chargeback lock serializes them; the second sees `filed` and returns it |
@@ -506,6 +577,10 @@ not a history row.
 | 13 | Filing window missed | `window_missed` event; filing refused; an agent resolves the dispute |
 | 14 | An agent tries 10's reversal on a card purchase | `409 original_not_reversible`; nothing posted |
 | 15 | Read-only mode | §6.8 |
+| 16 | A linked refund lands while a request waits for its second agent | The approval re-checks the cap: `409 chargeback_exceeds_capture`. The approver rejects, and a new request for the chargeable amount can follow |
+| 17 | A linked refund lands after approval | Nothing re-checks, because the processor may already hold the chargeback. 14's refund handler emits `refund_after_filing`; the merchant's "credit issued" representment is the network's remedy |
+| 18 | A refund no authorization links, or a disputed movement with no authorization | Not netted. The agent view lists the card's same-merchant refunds since the capture, and the agent sets `amountCents` |
+| 19 | An approver rejects, or a request expires | The row stays as history and blocks nothing; an agent can request again on the same dispute (§3.2) |
 
 ---
 
@@ -515,11 +590,11 @@ Integration against the live Compose stack. The processor and network are 14's d
 
 | Suite | What it proves |
 |---|---|
-| `chargeback-intake.int.test.ts` | A card purchase opens a `cardholder` dispute with the filing deadline. Refunds, chargebacks and representments are refused. 10's full and partial reversal of a card movement is `409`. Withdraw works before filing and is `409` after |
-| `chargeback-filing.int.test.ts` | Below the threshold it files at once; at or above, it waits, self-approval is `403`, and a second agent files. A network decline posts nothing. Processor unavailable is `503`, and the tick files once. Window expired and amount over capture are `409`. Read-only refuses before the processor. The exact §6.4 legs for `S = 0`, full with `S > 0` and partial with `S > 0`. Frozen-wallet credit; closed-wallet credit goes to suspense |
-| `chargeback-concurrency.int.test.ts` | `Promise.all`: two requests on one dispute yield one chargeback; an approval racing the re-drive yields one posting; a representment racing the deadline sweeper yields one outcome |
+| `chargeback-intake.int.test.ts` | A card purchase opens a `cardholder` dispute with the filing deadline. Refunds, chargebacks and representments are refused. 10's full and partial reversal of a card movement is `409`. Withdraw works before filing and is `409` after. A purchase on a frozen or canceled card is disputable, and so is a suspense-fronted one, by its cardholder. The agent view lists the unlinked same-merchant refunds and no others |
+| `chargeback-filing.int.test.ts` | Below the threshold it files at once; at or above, it waits, self-approval is `403`, and a second agent files. A network decline posts nothing. Processor unavailable is `503`, and the tick files once. Window expired and amount over the cap are `409`. A linked refund before the request lowers the default amount and the cap, with `refundedCents` and `chargeableCents` in the `409` and in the audit record. One landing while the request waits makes the approval `409`; one landing after approval files unchanged and emits `refund_after_filing`. A force capture with no authorization is not netted. After a rejection, an expiry or a network decline, a new request on the same dispute files. Read-only refuses before the processor. The exact §6.4 legs for `S = 0`, full with `S > 0` and partial with `S > 0`. Frozen-wallet credit; closed-wallet credit goes to suspense |
+| `chargeback-concurrency.int.test.ts` | `Promise.all`: two requests on one dispute yield one chargeback; an approval racing the re-drive yields one posting; a representment racing the deadline sweeper yields one outcome; a request racing a linked refund either nets it or reports it with `refund_after_filing`; two requests on sibling captures of one authorization never exceed the cap together |
 | `chargeback-representment.int.test.ts` | Full representment is `won`/`network_reversed` with 14's clearing legs. Partial is `lost`/`reversed_partial`. Shortfall goes to suspense with the event; frozen wallet goes all to suspense. Duplicate posts nothing; unknown case is `ignored`. Arrival during filing is `503`, then posts after the re-drive. Late after the sweeper posts with `late`. Read-only is `503` |
-| `chargeback-deadlines.int.test.ts` | The window closes `evidence_submitted` disputes as `lost`. Warning before the filing deadline; `window_missed` at it, with no transition. A re-run on the same tick does nothing |
+| `chargeback-deadlines.int.test.ts` | The window closes `evidence_submitted` disputes as `lost`. Warning before the filing deadline; `window_missed` at it, with no transition. Each notice fires once across ticks (10's own deadline suite asserts the same for `network` disputes, §3.3). A re-run on the same tick does nothing |
 | `card-settlement-chargebacks.int.test.ts` | A report with chargeback and representment lines settles each against its movement. `payout_clearing` moves by the declared net. A trailer that omits either new total is rejected |
 | `chargeback.property.int.test.ts` | Seeded: card traffic through 14's driver, random disputes, filings (with declines, outages and crashes), representments (full, partial, late, duplicate), then 15's reports with random drops and redeliveries. Invariants §9.1 |
 | Read side | Real outbox rows through 09: a chargeback is an in-row for the wallet leg, a representment an out-row; a suspense-only chargeback is no row |
@@ -530,7 +605,10 @@ Integration against the live Compose stack. The processor and network are 14's d
 1. The ledger sums to zero, every account equals its re-sum, and no wallet is negative.
 2. `card_settlement` equals captures plus representments minus refunds minus chargebacks, over the
    card movements with no 15 match row.
-3. Every capture has at most one chargeback, and its amount is at most the capture's.
+3. Every capture has at most one live chargeback. Each chargeback's amount is at most the
+   `chargeableCents` in its request's audit record, which is at most the capture's. For every live
+   chargeback, the refunds linked to its authorization sum to that record's `refundedCents` plus the
+   `refund_after_filing` events that name it.
 4. Every `filed` or `represented` chargeback has exactly one `chargeback` movement, and every
    `represented` one has exactly one `representment` movement. No other movement references a
    chargeback.
@@ -545,10 +623,11 @@ Integration against the live Compose stack. The processor and network are 14's d
 
 1. `0032`–`0034` apply on a fresh database and over a live `0031` one. Both re-created CHECKs
    validate, and 0033's guard refuses a corrupted database.
-2. A card purchase opens a `cardholder` dispute; no other card movement can be disputed; 10's reversal
-   path refuses every card movement.
-3. Filing implements §6.3: four-eyes at storage level, the network's decline posts nothing, and an
-   accepted filing posts exactly once through crashes, outages and races.
+2. A card purchase opens a `cardholder` dispute, whatever the card's status; no other card movement
+   can be disputed; 10's reversal path refuses every card movement.
+3. Filing implements §6.3: four-eyes at storage level; the cap nets linked refunds at request and at
+   approval, and every linked refund it did not net is reported; the network's decline posts nothing;
+   and an accepted filing posts exactly once through crashes, outages and races.
 4. The chargeback and representment postings are exactly §6.4 and §6.5, proven per shape. No wallet
    goes negative.
 5. Every §6.2 transition is tested, including the sweeper's, and every other pair is `409`.
