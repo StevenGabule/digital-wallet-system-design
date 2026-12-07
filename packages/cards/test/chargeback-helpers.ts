@@ -41,7 +41,7 @@ export async function purchase(
   db: TestDb,
   token: string,
   amountCents: number,
-  opts: { forced?: boolean; merchantName?: string; authorizeCents?: number } = {},
+  opts: { forced?: boolean; merchantName?: string; authorizeCents?: number; final?: boolean } = {},
 ): Promise<Purchase> {
   const merchantName = opts.merchantName ?? 'BLUE BOTTLE COFFEE';
   let networkAuthId: string | null = null;
@@ -56,7 +56,15 @@ export async function purchase(
   }
   const clearingId = networkId('ncl');
   const r = receipt(
-    await deliver(await network.clear(token, { authorizationId: networkAuthId, amountCents, clearingId, merchantName })),
+    await deliver(
+      await network.clear(token, {
+        authorizationId: networkAuthId,
+        amountCents,
+        clearingId,
+        merchantName,
+        ...(opts.final !== undefined ? { final: opts.final } : {}),
+      }),
+    ),
   );
   expect(['captured', 'force_captured']).toContain(r.outcome);
   const { rows } = await db.pool.query<{ ref_id: string }>(`SELECT ref_id FROM card_transactions WHERE id = $1`, [

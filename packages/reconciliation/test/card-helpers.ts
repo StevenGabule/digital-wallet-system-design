@@ -40,11 +40,11 @@ export async function spender(db: TestDb, balance = 200_000): Promise<Spender> {
 export interface Movement {
   cardTxnId: string;
   networkTxnId: string;
-  kind: 'capture' | 'force_capture' | 'refund';
+  kind: 'capture' | 'force_capture' | 'refund' | 'chargeback' | 'representment';
   amountCents: number;
 }
 
-async function movement(db: TestDb, networkTxnId: string): Promise<Movement> {
+export async function movement(db: TestDb, networkTxnId: string): Promise<Movement> {
   const { rows } = await db.pool.query<{ id: string; kind: Movement['kind']; amount_cents: string }>(
     `SELECT id, kind, amount_cents::text AS amount_cents FROM card_transactions WHERE network_txn_id = $1`,
     [networkTxnId],
@@ -80,7 +80,8 @@ export async function refund(db: TestDb, s: Spender, amountCents: number): Promi
 export function lineFor(m: Movement, over: Partial<IssuerSettlementLine> = {}): IssuerSettlementLine {
   return {
     networkTxnId: m.networkTxnId,
-    type: m.kind === 'refund' ? 'refund' : 'purchase',
+    // Split 16: a chargeback and a representment are reported as themselves.
+    type: m.kind === 'refund' || m.kind === 'chargeback' || m.kind === 'representment' ? m.kind : 'purchase',
     amountCents: m.amountCents,
     interchangeCents: simulatedInterchange(over.amountCents ?? m.amountCents),
     clearedAt: '2026-12-06T12:00:00Z',
@@ -99,9 +100,11 @@ export function strangerLine(amountCents: number, type: 'purchase' | 'refund' = 
   };
 }
 
-/** The trailer's declared net, computed independently of the parser. */
+/** The trailer's declared net, computed independently of the parser. Purchases and (split 16)
+ *  representments are cash out; refunds and chargebacks come back. */
 export function declaredNet(lines: readonly IssuerSettlementLine[]): number {
-  return lines.reduce((a, l) => a + (l.type === 'purchase' ? 1 : -1) * (l.amountCents - l.interchangeCents), 0);
+  const out = (t: IssuerSettlementLine['type']): boolean => t === 'purchase' || t === 'representment';
+  return lines.reduce((a, l) => a + (out(l.type) ? 1 : -1) * (l.amountCents - l.interchangeCents), 0);
 }
 
 /** A business date no other test in this process uses: keeps per-day prefixes apart in the

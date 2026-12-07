@@ -194,15 +194,17 @@ describe('§6.6 deadlines and representment guards', () => {
     expect(transitions).toHaveLength(1);
   });
 
-  it('the sweeper warns inside the 72 h window with dispute.deadline_approaching', async () => {
+  it('the sweeper warns inside the 72 h window with dispute.deadline_approaching — once across ticks', async () => {
     const { dispute } = await networkDispute(24 * 3_600_000); // 24 h out
     const result = await run(() => sweepDisputeDeadlines());
     expect(result.warned).toBeGreaterThanOrEqual(1);
+    // Split 16 (review Q3): the deadline_warned_at marker makes the warning fire once.
+    for (let i = 0; i < 2; i += 1) await run(() => sweepDisputeDeadlines());
     const { rows } = await db.pool.query(
       `SELECT 1 FROM outbox_events WHERE type = 'dispute.deadline_approaching' AND aggregate_id = $1`,
       [dispute.id],
     );
-    expect(rows.length).toBeGreaterThanOrEqual(1);
+    expect(rows).toHaveLength(1);
   });
 
   it('representment: no evidence → 409; past the window → 409; with evidence → evidence_submitted', async () => {
