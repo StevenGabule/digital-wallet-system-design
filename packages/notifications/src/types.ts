@@ -7,7 +7,8 @@ export type NotificationKind =
   | 'withdrawal_completed' | 'withdrawal_failed' | 'payment_completed'
   | 'refund_received' | 'reversal_posted' | 'request_received'
   | 'request_accepted' | 'request_declined' | 'dispute_opened'
-  | 'dispute_resolved' | 'account_frozen' | 'statement_ready';
+  | 'dispute_resolved' | 'account_frozen' | 'statement_ready'
+  | 'card_authorized' | 'card_declined'; // split 14 (plan D9)
 
 export interface NotificationMessage {
   /** `${eventId}:${userId}:${channel}` — stable across retries, the provider's dedupe key. */

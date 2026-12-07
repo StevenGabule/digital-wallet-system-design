@@ -29,6 +29,9 @@ const ROUTING: Readonly<Record<NotificationKind, Readonly<Record<NotificationCha
   dispute_resolved: { in_app: 'always', push: 'forced', sms: 'no', email: 'forced' },
   account_frozen: { in_app: 'always', push: 'forced', sms: 'forced', email: 'forced' },
   statement_ready: { in_app: 'always', push: 'no', sms: 'no', email: 'if_enabled' },
+  // Split 14 (plan D9): a card decision is something the holder is standing at a till for.
+  card_authorized: { in_app: 'always', push: 'if_enabled', sms: 'no', email: 'no' },
+  card_declined: { in_app: 'always', push: 'if_enabled', sms: 'no', email: 'no' },
 };
 
 function enabled(channel: NotificationChannel, prefs: NotificationPreferences): boolean {

@@ -42,6 +42,7 @@ payload contract, not a scanner.
 | **F10** | Real-time notifications for every balance-changing event. | 09 |
 | **F11** | Fraud and risk screening on every money-moving action. | 06 |
 | **F12** | Support tooling to dispute a transaction, freeze an account, or reverse/refund a payment. | 10 |
+| **F13** | *(v2, promoted from X3 on 2026-12-06.)* Spend the wallet balance with a platform-issued debit card, virtual or physical: real-time authorization against the balance, spending controls, card freeze and cancel, and every clearing and refund the network sends posted to the ledger. | 14 |
 
 ---
 
@@ -163,6 +164,7 @@ source, `mer_*` merchant, `dsp_*` dispute. Amounts are **integer cents**, always
 | `GET /v1/funding-sources` | List linked sources — **token references and last4 only**. | F2 |
 | `POST /webhooks/ach-settlement` | Bank partner: a pulled/pushed ACH transfer cleared, failed, or was returned. | F4, F5 |
 | `POST /webhooks/card-network` | Card processor: authorization, settlement, or chargeback. | F4, F12 |
+| `POST /webhooks/card-issuing` | Issuer processor (v2): authorization decisions, reversals, clearings and refunds for cards **we issued** — its own secret. | F13 |
 
 Webhook handlers are **idempotent on the provider's own event ID** and **verify a signature
 header before touching the ledger**. An unauthenticated endpoint that can trigger a ledger
@@ -474,7 +476,7 @@ first.
 |---|---|---|
 | **X1** | Cryptocurrency or blockchain custody | Fiat-only custodial wallet. |
 | **X2** | Consumer lending, credit lines, BNPL | A separate product built *on top of* this ledger, not inside it. |
-| **X3** | Card issuing (physical or virtual) | Natural v2 extension, not a v1 requirement. |
+| **X3** | Card issuing beyond debit cards on the wallet balance: wallet tokens (Apple/Google Pay), 3-D Secure, ATM cash, issuer-filed chargebacks, network settlement reconciliation and interchange | Debit cards on the wallet balance moved in as **F13** (split 14, v2) on 2026-12-06; the rest stays a later extension. |
 | **X4** | Cross-border transfers and FX | Single-currency USD for v1. |
 | **X5** | Merchant point-of-sale hardware or inventory software | This system is the rail a merchant integrates with, not their register. |
 | **X6** | ML-based async fraud scoring | Start on rules; earn the training data first (M5). |

@@ -8,8 +8,9 @@ import { AUTH_FAILURE_MESSAGE } from './jwt.ts';
  * (`erasableSyntaxOnly`). `as const` is compile-time only, hence the runtime freeze.
  */
 export const SCOPES = Object.freeze({
-  'wallet:read': 'balance, history, statements',
-  'wallet:write': 'transfers, top-ups, withdrawals, payments, requests',
+  'wallet:read': 'balance, history, statements, cards',
+  // Split 14 (plan D5): card issuing and card controls ride the wallet scopes.
+  'wallet:write': 'transfers, top-ups, withdrawals, payments, requests, cards',
   'merchant:write': 'merchant onboarding, checkout, payouts',
   'support:read': 'read-only support views',
   'support:write': 'freezes, reversals, dispute actions',

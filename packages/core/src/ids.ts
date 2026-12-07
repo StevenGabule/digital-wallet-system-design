@@ -58,6 +58,10 @@ export const ID_PREFIXES = [
   'rrs',
   'drf',
   'dfn',
+  // Split 14 (plan D2): cards, issuing authorizations, posted issuing card transactions.
+  'crd',
+  'iau',
+  'ict',
 ] as const;
 
 export type IdPrefix = (typeof ID_PREFIXES)[number];

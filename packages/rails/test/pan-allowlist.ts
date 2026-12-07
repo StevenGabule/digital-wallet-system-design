@@ -269,4 +269,12 @@ export const PAN_ALLOWLIST: PanAllowlistEntry[] = [
   { table: 'recon_drift_checkpoints', column: 'account_id', reason: 'code-generated prefixed id; the generator never emits bare digit runs', guardedBy: 'id shape by construction + Luhn live sweep' },
   { table: 'recon_drift_runs', column: 'error_detail', reason: 'exception messages from our own checker', guardedBy: 'writer emits our error strings only + Luhn live sweep' },
   { table: 'recon_drift_findings', column: 'account_id', reason: 'code-generated prefixed id; the generator never emits bare digit runs', guardedBy: 'id shape by construction + Luhn live sweep' },
+  // ── split 14 (card issuing, plan D11) — every value below arrives only in the signed card
+  //    webhook, whose WHOLE raw body is Luhn-scanned before it is parsed (14 §6.7) ──
+  { table: 'card_authorizations', column: 'network_auth_id', reason: "the processor's authorization id, copied from the webhook", guardedBy: 'card webhook full-body Luhn scan before parse + Luhn live sweep' },
+  { table: 'card_authorizations', column: 'merchant_name', reason: 'merchant descriptor sent by the card network', guardedBy: 'card webhook full-body Luhn scan before parse + Luhn live sweep' },
+  { table: 'card_transactions', column: 'network_txn_id', reason: "the processor's clearing or refund id, copied from the webhook", guardedBy: 'card webhook full-body Luhn scan before parse + Luhn live sweep' },
+  { table: 'card_transactions', column: 'merchant_name', reason: 'merchant descriptor sent by the card network', guardedBy: 'card webhook full-body Luhn scan before parse + Luhn live sweep' },
+  { table: 'card_network_events', column: 'provider_event_id', reason: "the processor's event id, the webhook dedupe key", guardedBy: 'card webhook full-body Luhn scan before parse + Luhn live sweep' },
+  { table: 'card_network_events', column: 'outcome', reason: 'the response we returned: ids, enums and integer cents only', guardedBy: 'contains_pan_like CHECK on the column' },
 ];

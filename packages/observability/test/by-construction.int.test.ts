@@ -13,14 +13,17 @@ import { describe, expect, it } from 'vitest';
 const db = useTestSchema();
 const REPO = fileURLToPath(new URL('../../..', import.meta.url));
 
-async function sourceFiles(root: string): Promise<string[]> {
+async function sourceFiles(
+  root: string,
+  include = (name: string): boolean => name.endsWith('.ts') && !name.endsWith('.test.ts'),
+): Promise<string[]> {
   const out: string[] = [];
   const walk = async (dir: string): Promise<void> => {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
       const full = join(dir, entry.name);
       if (entry.isDirectory()) await walk(full);
-      else if (entry.name.endsWith('.ts') && !entry.name.endsWith('.test.ts')) out.push(full);
+      else if (include(entry.name)) out.push(full);
     }
   };
   await walk(root);
@@ -111,6 +114,7 @@ describe('the by-construction audit (§6.8)', () => {
       'packages/requests',
       'packages/support-ops',
       'packages/hot-accounts',
+      'packages/cards', // split 14: holds per authorization, postings per clearing/refund
       'packages/observability', // the §9 harnesses drive postings; src is verified below
       'packages/test-support',
       // The §6.8 allow-list names these services as legitimate posting processes.
@@ -179,6 +183,28 @@ describe('the by-construction audit (§6.8)', () => {
     expect(sawAllowedSqsSender).toBe(true);
   });
 
+  it('no test switches a trigger on or off on a GLOBAL audit table — every parallel suite shares it', async () => {
+    // ALTER TABLE … DISABLE TRIGGER is not scoped to the suite that runs it. With 0019's chain
+    // trigger off, every concurrent posting's appends land at chain_seq 0, collide, and
+    // exhaust their retries in whichever unrelated suite is mid-drain. asReplicaSession
+    // (@app/test-support) bypasses triggers for one transaction on one connection instead.
+    const toggleRe = /ALTER\s+TABLE\s+"?audit"?\.\S+\s+(?:DISABLE|ENABLE)\s+TRIGGER/i;
+    // Negative control, assembled so this file does not match itself.
+    expect(toggleRe.test(['ALTER TABLE audit.ledger_mutations', 'DISABLE TRIGGER x'].join(' '))).toBe(true);
+    expect(toggleRe.test('ALTER TABLE "part_3" DISABLE TRIGGER trg_balanced')).toBe(false); // suite-local
+
+    const offenders: string[] = [];
+    let scanned = 0;
+    for (const root of ['packages', 'services']) {
+      for (const file of await sourceFiles(join(REPO, root), (name) => name.endsWith('.ts'))) {
+        scanned += 1;
+        if (toggleRe.test(await readFile(file, 'utf8'))) offenders.push(file.slice(REPO.length));
+      }
+    }
+    expect(offenders, offenders.join('\n')).toEqual([]);
+    expect(scanned).toBeGreaterThan(300); // non-vacuity: the scan reached the test files
+  });
+
   it('panGuard is mounted at every client-text ingress that lands in a PAN-allow-listed column', async () => {
     // 04's allow-list names the guard; this asserts the named routes actually mount it.
     const merchantRoutes = await readFile(join(REPO, 'packages/merchant-payments/src/routes.ts'), 'utf8');
@@ -189,6 +215,10 @@ describe('the by-construction audit (§6.8)', () => {
     // statement for ops_degradation_mode.reason is true, not aspirational.
     const opsRoutes = await readFile(join(REPO, 'packages/observability/src/routes.ts'), 'utf8');
     expect(opsRoutes.includes('panGuard()')).toBe(true);
+    // Split 14: every card route that takes a body mounts it — one per body-taking route
+    // (issue, activate, freeze, unfreeze via one loop, cancel, controls).
+    const cardRoutesSrc = await readFile(join(REPO, 'packages/cards/src/routes.ts'), 'utf8');
+    expect(cardRoutesSrc.match(/panGuard\(\)/g)?.length).toBe(5);
   });
 
   it('no route anywhere accepts accountId + direction + amountCents — the raw-posting shape', async () => {

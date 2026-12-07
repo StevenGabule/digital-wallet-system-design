@@ -2,7 +2,8 @@
 
 export type TxnType =
   | 'transfer' | 'topup' | 'withdrawal' | 'payment' | 'refund'
-  | 'reversal' | 'request_settlement' | 'adjustment';
+  | 'reversal' | 'request_settlement' | 'adjustment'
+  | 'card_purchase'; // split 14 (plan D9)
 
 export type TxnStatus = 'pending' | 'completed' | 'failed' | 'reversed';
 export type TxnDirection = 'in' | 'out';

@@ -221,6 +221,9 @@ export const ROUTE_CLASSES: readonly { method: 'POST' | 'PUT' | 'PATCH' | 'DELET
   { method: '*', pattern: /^\/v1\/statements(\/|$)/, cls: 'mutation_nonfinancial' },
   { method: '*', pattern: /^\/v1\/qr(\/|$)/, cls: 'mutation_nonfinancial' },
   { method: '*', pattern: /^\/v1\/devices(\/|$)/, cls: 'mutation_nonfinancial' },
+  // Split 14 (plan D10): issuing, freezing or re-limiting a card moves no money. The card
+  // network's webhook is under /webhooks (correction) and handles read-only itself (14 §6.6).
+  { method: '*', pattern: /^\/v1\/cards(\/|$)/, cls: 'mutation_nonfinancial' },
 ];
 
 export function classifyRoute(

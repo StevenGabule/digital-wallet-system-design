@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { newId, type Money } from '@app/core';
 import { withTransaction, type Tx } from '@app/db';
-import { useTestSchema } from '@app/test-support';
+import { asReplicaSession, useTestSchema } from '@app/test-support';
 import { ensureChartOfAccounts, executeP2PTransferInTx, postEntries } from '@app/ledger';
 import { approveReversal, requestReversal } from '../src/reversals.ts';
 import { assertNotFrozen, freezeAccount, listFreezes, releaseFreeze } from '../src/freeze.ts';
@@ -293,16 +293,13 @@ describe('§9.7 the audit store, core properties', () => {
     expect(rows[0]?.chain_seq).toBe('1'); // we always INSERT 0 and '' — the trigger assigned these
     expect(rows[0]?.prev_hash).toBe('0'.repeat(64));
 
-    // A tampered record breaks the chain at the right seq (owner disables the guard first).
-    await db.pool.query(`ALTER TABLE audit.support_actions DISABLE TRIGGER support_actions_no_update`);
-    try {
-      await db.pool.query(
-        `UPDATE audit.support_actions SET reason_code = 'tampered' WHERE chain_key = $1 AND chain_seq = 1`,
-        [actor.userId],
-      );
-    } finally {
-      await db.pool.query(`ALTER TABLE audit.support_actions ENABLE TRIGGER support_actions_no_update`);
-    }
+    // A tampered record breaks the chain at the right seq. The superuser edit goes past the
+    // guard for its own session only — the audit schema is GLOBAL (asReplicaSession).
+    await asReplicaSession(
+      db.pool,
+      `UPDATE audit.support_actions SET reason_code = 'tampered' WHERE chain_key = $1 AND chain_seq = 1`,
+      [actor.userId],
+    );
     const broken = await verifyAuditChain(actor.userId);
     expect(broken.ok).toBe(false);
     expect(broken.brokenAtSeq).toBe(1n);

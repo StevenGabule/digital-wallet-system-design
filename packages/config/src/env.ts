@@ -60,6 +60,13 @@ export interface Config {
     readonly companyId: string;
     readonly companyName: string;
   };
+  /** Split 14 (plan D6). Processor selection is behaviour, never environment detection. The
+   *  webhook secret is the card processor's OWN — a leaked ACH-partner secret must not be able
+   *  to forge a card clearing, which moves money. */
+  readonly cardIssuing: {
+    readonly processor: 'log' | 'simulated';
+    readonly webhookSecret: string;
+  };
   readonly redisUrl: string; // declared here, client built by 12
   readonly openSearchUrl: string; // declared here, client built by 09
   readonly readSide: {
@@ -442,6 +449,16 @@ export async function buildConfig(
       odfiName: str(source, 'ODFI_NAME', 'EXAMPLE ODFI BANK'),
       companyId: str(source, 'COMPANY_ID', '1234567890'),
       companyName: str(source, 'COMPANY_NAME', 'WALLET'),
+    },
+    cardIssuing: {
+      processor: oneOf(source, 'CARD_ISSUING_PROCESSOR', ['log', 'simulated'] as const, 'log'),
+      // Local default, exactly like 04's rail secret; production sets a secretsmanager ref.
+      webhookSecret: await resolveSecretValue(
+        str(source, 'CARD_ISSUING_WEBHOOK_SECRET', 'dev-only-card-issuing-webhook-secret-0123456789'),
+        region,
+        endpointUrl,
+        options.resolveSecret,
+      ),
     },
     kyc: {
       provider: kycImpl(source, 'KYC_PROVIDER'),

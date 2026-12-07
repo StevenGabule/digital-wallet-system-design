@@ -108,6 +108,18 @@
       tests:
         - "§9.2 a reversal never mutates the original entries > row-hash before and after a full reversal: byte-identical, same count; sums to zero; header flips"
         - "§9.6 the freeze > frozen blocks a plain debit at both layers; credits and reversals pass; freezes stack"
+- id: F13
+  statement: Debit cards on the wallet balance — real-time authorization, controls, lifecycle, clearings (v2)
+  disposition: owned
+  claims:
+    - split: 14-card-issuing
+      role: sole
+      tests:
+        - "approving an authorization (§6.2) > places ONE hold for the amount and records an approved authorization"
+        - "concurrency (§8 #1–#3) > N authorizations racing on one wallet: exactly the affordable number approve"
+        - "clearing (§6.5) > exact: the hold is released and the purchase posts as one card_purchase header"
+        - "issuing (§6.1) > a virtual card is active at once; the view carries last4 and expiry but never the token"
+        - "§9 card invariants under a random message sequence > every invariant holds after 300 mixed messages"
 - id: N1
   statement: Ledger correctness — zero lost or duplicated funds
   disposition: shared
@@ -292,7 +304,7 @@
   disposition: excluded
   claims: []
 - id: X3
-  statement: No card issuing
+  statement: No card issuing beyond debit cards on the wallet balance (wallet tokens, 3DS, ATM, issuer chargebacks, network settlement) — the rest moved to F13
   disposition: excluded
   claims: []
 - id: X4

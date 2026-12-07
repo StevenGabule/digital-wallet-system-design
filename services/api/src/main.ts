@@ -36,6 +36,7 @@ import {
   startSpanFlusher,
 } from '@app/observability';
 import { finalizeQueuedCapture } from '@app/merchant-payments';
+import { cardProcessorFromConfig, cardRoutes, expireCardAuthorizations } from '@app/cards';
 import { redis } from '@app/config';
 
 await initConfig();
@@ -77,6 +78,9 @@ const app = buildServer({
     );
     // Split 12 §5: the queued-write status poll and the operator designation surface.
     await fastify.register(hotAccountRoutes);
+    // Split 14 (plan D8): card issuing — cardholder routes plus the processor's webhook,
+    // whose authorization decisions run 06's real gate under the cardholder.
+    await fastify.register(cardRoutes({ processor: cardProcessorFromConfig(), riskGate }));
   },
 });
 
@@ -96,6 +100,10 @@ const kycSweeper = setInterval(() => {
     await syncPayoutStates().catch((err: unknown) => log.error({ err }, 'payout state sync failed'));
     // Split 08 §6.5: the expiry materializer — never a gate.
     await sweepExpiredRequests().catch((err: unknown) => log.error({ err }, 'request expiry sweep failed'));
+    // Split 14 §6.6: authorizations the network never cleared or reversed close here.
+    await expireCardAuthorizations().catch((err: unknown) =>
+      log.error({ err }, 'card authorization expiry failed'),
+    );
   });
 }, KYC_SWEEP_INTERVAL_MS);
 kycSweeper.unref();

@@ -1,7 +1,7 @@
 import type { AccountKind } from './types.ts';
 
 /**
- * §3.4's chart of accounts — the four internal singletons, with deterministic ids so
+ * §3.4's chart of accounts — the internal singletons (four from 02, one from 14), with deterministic ids so
  * migrations, tests and support tooling reference them without a lookup.
  *
  * WHY THIS EXISTS AS CODE AS WELL AS SQL. `0005_accounts.sql` seeds these rows, but 01's
@@ -21,6 +21,8 @@ export const CHART_OF_ACCOUNTS: readonly {
   { id: 'acc_payout_clearing_usd', kind: 'payout_clearing' },
   { id: 'acc_fee_revenue_usd', kind: 'fee_revenue' },
   { id: 'acc_suspense_usd', kind: 'suspense' },
+  // Split 14 (plan D3), seeded by 0026_card_issuing.
+  { id: 'acc_card_settlement_usd', kind: 'card_settlement' },
 ];
 
 /** The narrowest shape both `pg.Pool` and `@app/db`'s `Tx` satisfy. */

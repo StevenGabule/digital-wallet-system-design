@@ -14,9 +14,9 @@ Backend and API only. No mobile or web client.
 
 | | |
 |---|---|
-| Splits | **13 / 13** closed |
-| Requirements | **41 / 41** discharged, **0 gaps** — each mapped to a named passing test in [`infra/coverage/requirements.yaml`](infra/coverage/requirements.yaml) |
-| Tests | **1233 passing** across 134 files — 32.5k lines of source against 26.3k lines of test |
+| Splits | **14 / 14** closed — the thirteen of v1, plus card issuing (14), the first v2 split |
+| Requirements | **42 / 42** discharged, **0 gaps** — each mapped to a named passing test in [`infra/coverage/requirements.yaml`](infra/coverage/requirements.yaml) |
+| Tests | **1333 passing** across 143 files — 35.1k lines of source against 27.8k lines of test |
 | Gate | `npm run verify` → typecheck + lint + smoke + full suite + coverage audit, exit 0 |
 
 Integration tests run against the live Docker stack. There are no mocks for infrastructure
@@ -40,7 +40,7 @@ Needs Node ≥ 24.12 and Docker with ~4 GB available.
 ```bash
 npm install
 npm run infra:up          # Postgres, LocalStack, Redis, OpenSearch — waits for healthy
-npm run db:migrate        # 24 SQL migrations, checksummed
+npm run db:migrate        # 28 SQL migrations, checksummed
 npm run infra:bootstrap   # DynamoDB table, event bus, queues, buckets
 npm run verify            # the full gate
 ```
@@ -56,7 +56,7 @@ command reference, and a troubleshooting section written from real failures.
 
 | | |
 |---|---|
-| [`requirements.md`](requirements.md) | **What** is being built — F1–F12, N1–N10, M1–M9, and the X1–X10 exclusions with reasons |
+| [`requirements.md`](requirements.md) | **What** is being built — F1–F13, N1–N10, M1–M9, and the X1–X10 exclusions with reasons |
 | [`project-manifest.md`](project-manifest.md) | The locked stack, the ten non-negotiables, the dependency graph, and §9's cross-split contract resolutions. Binding |
 | [`BUILD-GUIDE.md`](BUILD-GUIDE.md) | How to run it, how to work a split, and what each split teaches |
 | `NN-*/plan.md` | Per-split decisions as numbered entries, each with its reasoning |
@@ -73,6 +73,7 @@ Read in this order:
 5. [`packages/idempotency/src/`](packages/idempotency/src/) — the retry that arrives *while the first attempt is still inside its transaction*. `npm run test:m3` runs that race 50 times consecutively.
 6. [`packages/money-movement/src/decide.ts`](packages/money-movement/src/decide.ts) — the saga as a pure function: reserve hold → call rail → confirm or compensate.
 7. [`infra/migrations/0019_audit_ledger_mutations.sql`](infra/migrations/0019_audit_ledger_mutations.sql) — an audit store the application role holds no privilege on. Written only by `SECURITY DEFINER` triggers, proven by a test that connects as the app role and asserts `42501`.
+8. [`packages/cards/src/network.ts`](packages/cards/src/network.ts) — a card authorization decided inside the wallet's own lock, as a hold for exactly what the network may later capture; clearings are obligations that always post, with any shortfall fronted by `suspense`.
 
 Every non-trivial decision in this codebase carries a comment explaining what breaks if you
 do it the other way. That is where the real content is.

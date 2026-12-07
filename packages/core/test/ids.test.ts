@@ -56,6 +56,10 @@ const ALL: readonly IdPrefix[] = [
   'rrs',
   'drf',
   'dfn',
+  // Split 14: cards, issuing authorizations, posted issuing card transactions.
+  'crd',
+  'iau',
+  'ict',
 ];
 
 describe('newId / isId', () => {
