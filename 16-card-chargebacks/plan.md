@@ -251,9 +251,12 @@ clearing path, and neither is on N3's money-movement path.
 
 ## 2. Build order
 
-**Stage 0 — rebase on 15.** Pull 15's merge. Check that D14's names still exist in 15's shipped code:
-`classifyIssuingLine`, `applyIssuingRecords`, the trailer parser and `settlement-report.ts`. Record any
-drift as a V-entry before writing code.
+**Stage 0 — rebase on 15.** 15 is merged as `a800e8a` (PR #9). Migrations end at 0031, and head is
+green at 1397 tests. Two steps come before any code:
+- Check that D14's names still exist in 15's shipped code: `classifyIssuingLine`,
+  `applyIssuingRecords`, the trailer parser and `settlement-report.ts`. Record any drift as a V-entry.
+- Pin D2's upgrade test the way 15's V4 pinned 14's and 15's: first migrate to 0031, then stop at
+  0034, never "to head". Otherwise the next split's migrations break it.
 
 **Stage A — schema and seams.**
 - 0032–0034 and the upgrade test (D1, D2).
