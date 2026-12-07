@@ -28,16 +28,21 @@ const SPLIT_14 = [
 
 const schema = `upg_${randomBytes(4).toString('hex')}`;
 const at0024 = mkdtempSync(join(tmpdir(), 'mig0024-'));
+// The second step stops at this split's last migration: split 15's 0029+ would otherwise ride along and change what
+// "exactly this split's migrations" means.
+const through0028 = mkdtempSync(join(tmpdir(), 'mig0028-'));
 
 beforeAll(async () => {
   await initConfig();
   for (const f of UP_TO_0024) copyFileSync(join(MIGRATIONS_DIR, f), join(at0024, f));
+  for (const f of ALL.filter((x) => x < '0029')) copyFileSync(join(MIGRATIONS_DIR, f), join(through0028, f));
   await getPool().query(`CREATE SCHEMA "${schema}"`);
 });
 
 afterAll(async () => {
   await getPool().query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
   rmSync(at0024, { recursive: true, force: true });
+  rmSync(through0028, { recursive: true, force: true });
   await closePool();
 });
 
@@ -56,7 +61,7 @@ describe('upgrading a live 0024 database (§10 DoD 1)', () => {
     );
     const { rows: before } = await pool.query<{ n: string }>(`SELECT count(*)::text AS n FROM "${schema}".accounts`);
 
-    const second = await migrate({ schema });
+    const second = await migrate({ dir: through0028, schema });
     expect(second.applied).toEqual(SPLIT_14);
 
     const { rows: check } = await pool.query<{ convalidated: boolean }>(

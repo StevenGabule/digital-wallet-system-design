@@ -46,6 +46,7 @@ const KNOWN_SPLITS = new Set([
   '08-requests-split-bill', '09-read-side', '10-disputes-support-ops',
   '11-reconciliation', '12-hot-accounts', '13-observability-audit',
   '14-card-issuing', // v2 (F13)
+  '15-card-settlement', // v2 (F14)
 ]);
 
 export async function loadCoverageMap(path: string): Promise<{ map: CoverageMap; sha256: string }> {

@@ -1,4 +1,5 @@
 import type { Money } from '@app/core';
+import { containsLuhnValidPan } from '@app/rails';
 import {
   FileTruncated,
   FileUnparsable,
@@ -235,4 +236,96 @@ export const cardParser: SettlementFileParser = {
   },
 };
 
-export const PARSERS = { bank_ach: bankParser, card_network: cardParser } as const;
+// ── card_issuing (split 15) ─────────────────────────────────────────────────────────────────
+// The network's daily report to the ISSUER: every purchase and refund it cleared against our
+// cards, with the interchange on each. Unlike 04's acquiring CSV this one is the network's
+// artifact, rendered by 14's simulator (`renderIssuerSettlementReport`). Strict on purpose:
+// a report that breaks any rule is rejected whole, never half-ingested (split 15 §6.1).
+
+export const ISSUER_HEADER =
+  'business_date,network_txn_id,record_type,amount_cents,interchange_cents,currency,cleared_at';
+const BUSINESS_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const NETWORK_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+export const issuerParser: SettlementFileParser = {
+  rail: 'card_issuing',
+  parse(bytes: Buffer): ParsedFile {
+    const { rows, trailer } = csvRows(bytes.toString('utf8'), ISSUER_HEADER, 'issuer_settlement');
+    // T,<business_date>,<count>,<purchases>,<refunds>,<net interchange>,<declared net>. The date
+    // rides the trailer so a report with no lines still names its day.
+    if (trailer.length !== 7) throw new FileUnparsable(`issuer_settlement: trailer has ${trailer.length} fields`);
+    const businessDate = trailer[1] as string;
+    if (!BUSINESS_DATE.test(businessDate)) throw new FileUnparsable(`issuer_settlement: bad business date ${businessDate}`);
+    if (Number(trailer[2]) !== rows.length) {
+      throw new FileTruncated(`issuer_settlement: trailer declares ${trailer[2]} rows, body has ${rows.length}`);
+    }
+    let purchases = 0;
+    let refunds = 0;
+    let netInterchange = 0;
+    const seen = new Set<string>();
+    const records: NormalizedRecord[] = [];
+    for (const [i, f] of rows.entries()) {
+      if (f.length !== 7) throw new FileUnparsable(`issuer_settlement row ${i}: ${f.length} fields`);
+      // A card number anywhere rejects the report: nothing from it is stored, not even
+      // scrubbed. Luhn-checked, like 14's webhook guard over these SAME ids: a network id is a
+      // reference that may be digit-heavy, and the plain digit-run pattern would refuse it.
+      if (f.some((v) => containsLuhnValidPan(v))) {
+        throw new FileUnparsable(`issuer_settlement row ${i}: a field looks like a card number`);
+      }
+      const [date, id, type, amountRaw, interchangeRaw, currency, clearedAt] = f as [
+        string, string, string, string, string, string, string,
+      ];
+      if (date !== businessDate) throw new FileUnparsable(`issuer_settlement row ${i}: date ${date} is not ${businessDate}`);
+      if (!NETWORK_ID.test(id)) throw new FileUnparsable(`issuer_settlement row ${i}: bad network_txn_id`);
+      // One line per cleared transaction, by the network's own construction. A repeated id
+      // would force a guess about whether cash moved twice; the report is malformed instead.
+      if (seen.has(id)) throw new FileUnparsable(`issuer_settlement row ${i}: network_txn_id ${id} repeats`);
+      seen.add(id);
+      if (type !== 'purchase' && type !== 'refund') {
+        // Network fees and assessments are out of v1's scope (split 15 §2): loud, not ignored.
+        throw new FileUnparsable(`issuer_settlement row ${i}: unsupported record_type ${type}`);
+      }
+      if (currency !== 'USD') throw new FileUnparsable(`issuer_settlement row ${i}: currency ${currency}`);
+      const amount = cents(amountRaw, 'amount_cents');
+      const interchange = cents(interchangeRaw, 'interchange_cents');
+      if (amount <= 0 || interchange < 0 || interchange >= amount) {
+        throw new FileUnparsable(`issuer_settlement row ${i}: needs 0 <= interchange < amount`);
+      }
+      if (Number.isNaN(Date.parse(clearedAt))) throw new FileUnparsable(`issuer_settlement row ${i}: bad cleared_at`);
+      if (type === 'purchase') { purchases += amount; netInterchange += interchange; }
+      else { refunds += amount; netInterchange -= interchange; }
+      records.push({
+        seqInFile: i,
+        railReference: id,
+        // Cash direction from the platform's side: a purchase is paid out to the network,
+        // a refund comes back from it.
+        direction: type === 'purchase' ? 'outbound' : 'inbound',
+        grossAmountCents: amount,
+        // The part of the gross the network nets out on the issuer's behalf: interchange.
+        feeCents: interchange,
+        netAmountCents: (amount - interchange) as Money,
+        currency: 'USD',
+        effectiveDate: businessDate,
+        recordType: 'settlement',
+        // The id lives in rail_reference only. recon_records' raw CHECK runs 0011's digit-run
+        // pattern, which a digit-heavy network id would trip.
+        raw: { business_date: date, record_type: type, interchange_cents: interchange, cleared_at: clearedAt },
+      });
+    }
+    const declaredNet = purchases - refunds - netInterchange;
+    if (
+      purchases !== Number(trailer[3]) || refunds !== Number(trailer[4])
+      || netInterchange !== Number(trailer[5]) || declaredNet !== Number(trailer[6])
+    ) {
+      throw new FileTruncated('issuer_settlement: trailer totals disagree with the body');
+    }
+    return {
+      businessDate,
+      declaredCount: rows.length,
+      declaredTotalCents: declaredNet as Money,
+      records,
+    };
+  },
+};
+
+export const PARSERS = { bank_ach: bankParser, card_network: cardParser, card_issuing: issuerParser } as const;

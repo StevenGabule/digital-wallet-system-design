@@ -43,6 +43,7 @@ payload contract, not a scanner.
 | **F11** | Fraud and risk screening on every money-moving action. | 06 |
 | **F12** | Support tooling to dispute a transaction, freeze an account, or reverse/refund a payment. | 10 |
 | **F13** | *(v2, promoted from X3 on 2026-12-06.)* Spend the wallet balance with a platform-issued debit card, virtual or physical: real-time authorization against the balance, spending controls, card freeze and cancel, and every clearing and refund the network sends posted to the ledger. | 14 |
+| **F14** | *(v2, promoted from X3 on 2026-12-07.)* Settle card spend with the card network: ingest its daily settlement report, match every line to the posted card movement, pay the network exactly what it cleared, recognize the interchange the platform earns as issuer, and send every disagreement to finance-ops. | 15 |
 
 ---
 
@@ -476,7 +477,7 @@ first.
 |---|---|---|
 | **X1** | Cryptocurrency or blockchain custody | Fiat-only custodial wallet. |
 | **X2** | Consumer lending, credit lines, BNPL | A separate product built *on top of* this ledger, not inside it. |
-| **X3** | Card issuing beyond debit cards on the wallet balance: wallet tokens (Apple/Google Pay), 3-D Secure, ATM cash, issuer-filed chargebacks, network settlement reconciliation and interchange | Debit cards on the wallet balance moved in as **F13** (split 14, v2) on 2026-12-06; the rest stays a later extension. |
+| **X3** | Card issuing beyond debit cards on the wallet balance and their settlement: wallet tokens (Apple/Google Pay), 3-D Secure, ATM cash, issuer-filed chargebacks, network fees and assessments | Debit cards on the wallet balance moved in as **F13** (split 14, v2) on 2026-12-06, and network settlement with interchange as **F14** (split 15, v2) on 2026-12-07; the rest stays a later extension. |
 | **X4** | Cross-border transfers and FX | Single-currency USD for v1. |
 | **X5** | Merchant point-of-sale hardware or inventory software | This system is the rail a merchant integrates with, not their register. |
 | **X6** | ML-based async fraud scoring | Start on rules; earn the training data first (M5). |

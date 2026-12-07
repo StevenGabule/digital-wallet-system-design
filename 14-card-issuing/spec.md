@@ -57,7 +57,7 @@ unresolved receivable belongs) and an event tells operations.
 | Card manufacture, mailing, PIN set/change, PAN/CVV display | processor · X8 | The PAN is generated and held by the processor; the client shows it through the processor's own component. Nothing here can hold one (M6) |
 | Apple/Google Pay token provisioning, 3-D Secure, ATM cash | X3 (remainder) | ATM and cash MCCs are declined at program level |
 | Issuer-filed chargebacks (a cardholder disputing a card purchase) | X3 (remainder) | 10's dispute flow is the acquiring side (top-ups). Upgrade trigger: first cardholder dispute volume |
-| The daily cash movement to the network, interchange income, reconciling the network settlement report | X3 (remainder) → 11 | `card_settlement` only accumulates in v1. Upgrade trigger: the first real network settlement report — then 11 gains an issuing matcher and a settlement posting clears the account |
+| The daily cash movement to the network, interchange income, reconciling the network settlement report | X3 (remainder) → 11 | `card_settlement` only accumulates in v1. Upgrade trigger: the first real network settlement report — then 11 gains an issuing matcher and a settlement posting clears the account. **Built as split 15 (F14), 2026-12-07** |
 | Network stand-in rules | processor | We honor their result: a stand-in approval arrives later as a force-post |
 | Foreign currency | X4 | Non-USD authorizations are declined |
 | Fraud rules | 06 | Called unchanged through `assessWithDeadline`, with `action: 'card_authorization'` |

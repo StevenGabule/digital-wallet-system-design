@@ -4,6 +4,7 @@ import { getConfig, s3 } from '@app/config';
 import { AppError, newId, type Money } from '@app/core';
 import { withTransaction, type Tx } from '@app/db';
 import { enqueueEvent } from '@app/outbox';
+import { applyIssuingRecords } from './issuing.ts';
 import { matchRecords } from './match.ts';
 import { PARSERS } from './parsers.ts';
 import { deriveReconRef, recordSha256 } from './refs.ts';
@@ -254,7 +255,10 @@ export async function ingestSettlementFile(
       effectiveDate: row.effective_date,
     });
   }
-  const { rows: expRows } = await withTransaction(
+  // Split 15 (plan D2): the card_issuing rail has no expectations. Its lines settle 14's posted
+  // card movements in applyIssuingRecords below, so the expectation matcher never sees them.
+  const issuing = args.rail === 'card_issuing';
+  const { rows: expRows } = issuing ? { rows: [] } : await withTransaction(
     (tx) => tx.query<ExpectationRow & {
       rail_reference: string | null; batch_reference: string | null;
       counterparty_ref: string | null; initiated_at: Date; expected_by: Date;
@@ -280,14 +284,13 @@ export async function ingestSettlementFile(
   }));
   const recById = new Map(rowsBySha.map((r) => [r.id, r]));
   const cfg = getConfig().recon;
-  const outcome = matchRecords(inputs, openExpectations, {
+  const outcome = issuing ? { matched: [], breaks: [] } : matchRecords(inputs, openExpectations, {
     compositeWindowDays: cfg.compositeWindowDays,
     asOf: new Date(),
   });
 
   // Apply, one unit per transaction (§6.5: batch matches settle per-expectation, and a
   // 400-account FOR UPDATE at 02:15 is a lock-duration problem with no upside).
-  let postingsMade = 0;
   let recordsMatched = 0;
   let breaksOpened = 0;
   let units = 0;
@@ -296,14 +299,33 @@ export async function ingestSettlementFile(
     faults.afterApplyUnit?.(units);
   };
   // §6.4: postings_made is incremented IN the posting's own transaction, so a crashed
-  // attempt keeps the count it earned and Σ across attempts equals distinct postings.
+  // attempt keeps the count it earned and Σ across attempts equals distinct postings. It is
+  // ONLY counted there: a JS counter bumped inside a withTransaction closure counts again on
+  // every serialization retry (split 15 plan V1), so the result reads the run row back.
+  // recordsMatched and breaksOpened below are added after their unit commits, for the same reason.
   const countPosting = async (tx: Tx): Promise<void> => {
-    postingsMade += 1;
     await tx.query(
       `UPDATE recon_file_runs SET postings_made = postings_made + 1 WHERE id = $1`,
       [runId],
     );
   };
+
+  if (issuing) {
+    // Still-unmatched lines, once each, in file order — a resumed attempt starts at the first
+    // line an earlier one did not finish.
+    const lines: RecordRow[] = [];
+    const seen = new Set<string>();
+    for (const i of inputs) {
+      if (seen.has(i.id)) continue;
+      seen.add(i.id);
+      lines.push(recById.get(i.id) as RecordRow);
+    }
+    const applied = await applyIssuingRecords({
+      fileId: file.id, runId, businessDate, records: lines, countPosting, tick,
+    });
+    recordsMatched += applied.recordsMatched;
+    breaksOpened += applied.breaksOpened;
+  }
 
   for (const m of outcome.matched) {
     const feeRecords = m.recordIds.map((id) => recById.get(id) as RecordRow);
@@ -316,13 +338,12 @@ export async function ingestSettlementFile(
       }, serializable);
       tick();
     }
-    await withTransaction(async (tx) => {
+    recordsMatched += await withTransaction(async (tx) => {
       const { rowCount } = await tx.query(
         `UPDATE recon_records SET match_state = 'matched', matched_pass = $2
           WHERE id = ANY($1) AND match_state = 'unmatched'`,
         [m.recordIds, m.pass],
       );
-      recordsMatched += rowCount ?? 0;
       if (m.pass === 'P2') {
         // The fee the network kept is real money with no expectation of its own (§6.3).
         const gross = feeRecords.reduce((a, r) => a + Number(r.gross_amount_cents), 0);
@@ -340,20 +361,21 @@ export async function ingestSettlementFile(
         });
         if (posted) await countPosting(tx);
       }
+      return rowCount ?? 0;
     }, serializable);
     tick();
   }
 
   const runBusinessDate = businessDate;
   for (const b of outcome.breaks) {
-    await withTransaction(async (tx) => {
+    const opened = await withTransaction(async (tx): Promise<boolean> => {
       const rec = b.recordId !== undefined ? recById.get(b.recordId) : undefined;
 
       if (b.classification === 'unmatched_in_ledger' && b.expectationId !== undefined) {
         // The webhook path may have settled or released this family already — that is
         // an EXPLAINED expectation, not a break.
         const exp = expById.get(b.expectationId) as ExpectationRow;
-        if (await closeIfFamilyClosed(tx, { id: exp.id, refId: exp.ref_id })) return;
+        if (await closeIfFamilyClosed(tx, { id: exp.id, refId: exp.ref_id })) return false;
       }
 
       if (b.classification === 'unmatched_in_file' && rec !== undefined
@@ -366,7 +388,7 @@ export async function ingestSettlementFile(
             `UPDATE recon_records SET match_state = 'superseded' WHERE id = $1 AND match_state = 'unmatched'`,
             [rec.id],
           );
-          return;
+          return false;
         }
       }
 
@@ -385,8 +407,7 @@ export async function ingestSettlementFile(
         [breakId, b.classification, args.rail, runBusinessDate, runId,
          b.recordId ?? null, b.expectationId ?? null, b.amountCents, b.deltaCents ?? null, severity],
       );
-      if (inserted[0] === undefined) return; // an earlier attempt already opened it
-      breaksOpened += 1;
+      if (inserted[0] === undefined) return false; // an earlier attempt already opened it
 
       let suspenseRefId: string | null = null;
       if (b.classification === 'unmatched_in_file' && rec !== undefined) {
@@ -447,13 +468,15 @@ export async function ingestSettlementFile(
           deltaCents: b.deltaCents ?? null, severity, suspenseRefId,
         },
       });
+      return true;
     }, serializable);
+    if (opened) breaksOpened += 1;
     tick();
   }
 
   const result: IngestResult = {
     fileId: file.id, runId, outcome: 'completed',
-    recordsParsed: parsed.records.length, recordsMatched, breaksOpened, postingsMade,
+    recordsParsed: parsed.records.length, recordsMatched, breaksOpened, postingsMade: 0,
   };
   await withTransaction(async (tx) => {
     await tx.query(
@@ -462,13 +485,15 @@ export async function ingestSettlementFile(
     );
     // postings_made is NOT written here — it was incremented in each posting's own
     // transaction, so a crash cannot lose what this attempt already posted.
-    await tx.query(
+    const { rows: made } = await tx.query<{ postings_made: number }>(
       `UPDATE recon_file_runs
           SET finished_at = now(), outcome = 'completed', records_parsed = $2,
               records_matched = $3, breaks_opened = $4
-        WHERE id = $1`,
+        WHERE id = $1
+        RETURNING postings_made`,
       [runId, result.recordsParsed, recordsMatched, breaksOpened],
     );
+    result.postingsMade = made[0]?.postings_made ?? 0;
     await emitRunCompleted(tx, file.id, args.rail, runBusinessDate, attemptNo, result);
   }, serializable);
   return result;

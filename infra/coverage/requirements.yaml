@@ -120,6 +120,18 @@
         - "clearing (§6.5) > exact: the hold is released and the purchase posts as one card_purchase header"
         - "issuing (§6.1) > a virtual card is active at once; the view carries last4 and expiry but never the token"
         - "§9 card invariants under a random message sequence > every invariant holds after 300 mixed messages"
+- id: F14
+  statement: Card network settlement — the daily issuer report matched to posted card movements, the network paid, interchange recognized (v2)
+  disposition: owned
+  claims:
+    - split: 15-card-settlement
+      role: sole
+      tests:
+        - "issuer settlement (§6.2–§6.3) > an exact report settles every line: card_settlement paid down, interchange earned, the declared net paid out"
+        - "issuer settlement (§6.2–§6.3) > a line for a movement 14 never posted is unmatched_in_file, its net parked in suspense"
+        - "idempotence and crash-resume (§6.6) > a crash mid-report resumes to the totals of one clean run, with no line half-applied"
+        - "unsettled card movements (§6.4) > a movement past the window opens ONE stale_pending break; a later report auto-resolves it"
+        - "§9.1 card settlement invariants under random reports > every invariant holds after six days of perturbed reports, crashes and redeliveries"
 - id: N1
   statement: Ledger correctness — zero lost or duplicated funds
   disposition: shared
@@ -304,7 +316,7 @@
   disposition: excluded
   claims: []
 - id: X3
-  statement: No card issuing beyond debit cards on the wallet balance (wallet tokens, 3DS, ATM, issuer chargebacks, network settlement) — the rest moved to F13
+  statement: No card issuing beyond debit cards on the wallet balance and their settlement (wallet tokens, 3DS, ATM, issuer chargebacks, network fees) — the rest moved to F13 and F14
   disposition: excluded
   claims: []
 - id: X4

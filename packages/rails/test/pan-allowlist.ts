@@ -245,7 +245,7 @@ export const PAN_ALLOWLIST: PanAllowlistEntry[] = [
   { table: 'recon_files', column: 'reject_reason', reason: 'parser error strings written by our own code', guardedBy: 'writer emits fixed messages only + Luhn live sweep' },
   { table: 'recon_file_runs', column: 'actor_id', reason: 'code-generated prefixed id; the generator never emits bare digit runs', guardedBy: 'id shape by construction + Luhn live sweep' },
   { table: 'recon_file_runs', column: 'error_detail', reason: 'exception messages from our own parsers/matcher', guardedBy: 'writer emits our error strings only + Luhn live sweep' },
-  { table: 'recon_records', column: 'rail_reference', reason: 'ACH trace / network reference: a legitimate long digit run that is NOT a PAN', guardedBy: 'parser copies only trace/network reference fields here' },
+  { table: 'recon_records', column: 'rail_reference', reason: "ACH trace / network reference / the card network's transaction id (15): a legitimate long digit run that is NOT a PAN", guardedBy: 'parser copies only trace/network reference fields here; the card_issuing parser rejects any report with a Luhn-valid card number in any field (15)' },
   { table: 'recon_records', column: 'batch_reference', reason: 'rail batch id from the settlement file', guardedBy: 'parser-normalized reference + Luhn live sweep' },
   { table: 'recon_records', column: 'return_code', reason: 'NACHA R-code, parser-validated shape R##', guardedBy: 'parser regex + Luhn live sweep' },
   { table: 'recon_records', column: 'counterparty_ref', reason: 'funding-source token reference, never a PAN', guardedBy: 'contains_pan_like CHECK on the column + parser drop of PAN-like fields' },

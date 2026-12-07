@@ -14,9 +14,9 @@ Backend and API only. No mobile or web client.
 
 | | |
 |---|---|
-| Splits | **14 / 14** closed — the thirteen of v1, plus card issuing (14), the first v2 split |
-| Requirements | **42 / 42** discharged, **0 gaps** — each mapped to a named passing test in [`infra/coverage/requirements.yaml`](infra/coverage/requirements.yaml) |
-| Tests | **1347 passing** across 145 files — 35.1k lines of source against 27.9k lines of test |
+| Splits | **15 / 15** closed — the thirteen of v1, plus card issuing (14) and card settlement (15), the first two v2 splits |
+| Requirements | **43 / 43** discharged, **0 gaps** — each mapped to a named passing test in [`infra/coverage/requirements.yaml`](infra/coverage/requirements.yaml) |
+| Tests | **1397 passing** across 149 files — 35.8k lines of source against 28.9k lines of test |
 | Gate | `npm run verify` → typecheck + lint + smoke + full suite + coverage audit, exit 0 |
 
 Integration tests run against the live Docker stack. There are no mocks for infrastructure
@@ -40,7 +40,7 @@ Needs Node ≥ 24.12 and Docker with ~4 GB available.
 ```bash
 npm install
 npm run infra:up          # Postgres, LocalStack, Redis, OpenSearch — waits for healthy
-npm run db:migrate        # 28 SQL migrations, checksummed
+npm run db:migrate        # 31 SQL migrations, checksummed
 npm run infra:bootstrap   # DynamoDB table, event bus, queues, buckets
 npm run verify            # the full gate
 ```
@@ -56,7 +56,7 @@ command reference, and a troubleshooting section written from real failures.
 
 | | |
 |---|---|
-| [`requirements.md`](requirements.md) | **What** is being built — F1–F13, N1–N10, M1–M9, and the X1–X10 exclusions with reasons |
+| [`requirements.md`](requirements.md) | **What** is being built — F1–F14, N1–N10, M1–M9, and the X1–X10 exclusions with reasons |
 | [`project-manifest.md`](project-manifest.md) | The locked stack, the ten non-negotiables, the dependency graph, and §9's cross-split contract resolutions. Binding |
 | [`BUILD-GUIDE.md`](BUILD-GUIDE.md) | How to run it, how to work a split, and what each split teaches |
 | `NN-*/plan.md` | Per-split decisions as numbered entries, each with its reasoning |

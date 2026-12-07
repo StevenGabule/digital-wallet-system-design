@@ -91,6 +91,9 @@ export interface Config {
     readonly highSeverityCents: number;
     readonly breakSlaDays: number;
     readonly compositeWindowDays: number;
+    /** Split 15 §6.4: days a posted card movement may wait for the network's report before
+     *  the sweep opens a stale_pending break. */
+    readonly cardSettleDays: number;
   };
   /** Split 12 §6. Policy knobs; HOT_BALANCE_TTL_MS is a correctness parameter (§6.7), not a
    *  performance one — it is the only bound on the crash-between-commit-and-invalidate window. */
@@ -363,6 +366,7 @@ export async function buildConfig(
       highSeverityCents: int(source, 'RECON_HIGH_SEVERITY_CENTS', 100_000, 1),
       breakSlaDays: int(source, 'RECON_BREAK_SLA_DAYS', 5, 1),
       compositeWindowDays: int(source, 'RECON_COMPOSITE_WINDOW_DAYS', 3, 1),
+      cardSettleDays: int(source, 'RECON_CARD_SETTLE_DAYS', 3, 1),
     },
     hot: {
       routeRefreshMs: int(source, 'HOT_ROUTE_REFRESH_MS', 1_000, 1),

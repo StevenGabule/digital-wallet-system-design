@@ -4,13 +4,16 @@ import { withTransaction } from '@app/db';
 import { enqueueEvent } from '@app/outbox';
 import { closeIfFamilyClosed } from './expectations.ts';
 import { ingestSettlementFile } from './ingest.ts';
+import { listIssuerReports } from './issuing.ts';
 import type { IngestResult, Rail } from './types.ts';
 
 /** 04's registry rail vocabulary → 11's. */
 const RAIL_OF = { bank: 'bank_ach', card: 'card_network' } as const;
 /** The file each rail MUST produce for a business date; nacha_return is optional
  * (a day with no returns still reconciles). */
-const REQUIRED_FILE = { bank_ach: 'ach_settlement', card_network: 'card_settlement' } as const;
+const REQUIRED_FILE = {
+  bank_ach: 'ach_settlement', card_network: 'card_settlement', card_issuing: 'issuer_settlement',
+} as const;
 
 /**
  * §4.2 — nightly entry point. Discovery reads 04's settlement_files registry (plan D7:
@@ -20,7 +23,7 @@ const REQUIRED_FILE = { bank_ach: 'ach_settlement', card_network: 'card_settleme
 export async function runNightlyIngest(
   args: { businessDate: string; rails?: Rail[] | undefined },
 ): Promise<{ results: IngestResult[]; missing: Array<{ rail: Rail; expectedBy: Date }> }> {
-  const rails = args.rails ?? (['bank_ach', 'card_network'] as Rail[]);
+  const rails = args.rails ?? (['bank_ach', 'card_network', 'card_issuing'] as Rail[]);
   const { rows } = await withTransaction((tx) =>
     tx.query<{ rail: 'bank' | 'card'; file_type: string; s3_bucket: string; s3_key: string }>(
       `SELECT rail, file_type, s3_bucket, s3_key FROM settlement_files
@@ -32,7 +35,10 @@ export async function runNightlyIngest(
   const results: IngestResult[] = [];
   const missing: Array<{ rail: Rail; expectedBy: Date }> = [];
   for (const rail of rails) {
-    const files = rows.filter((r) => RAIL_OF[r.rail] === rail);
+    // card_issuing is discovered by S3 prefix (split 15 plan D7); the other two by 04's registry.
+    const files = rail === 'card_issuing'
+      ? (await listIssuerReports(args.businessDate)).map((f) => ({ ...f, file_type: 'issuer_settlement' }))
+      : rows.filter((r) => RAIL_OF[r.rail] === rail).map((r) => ({ ...r, s3Bucket: r.s3_bucket, s3Key: r.s3_key }));
     if (!files.some((f) => f.file_type === REQUIRED_FILE[rail])) {
       const expectedBy = new Date(`${args.businessDate}T06:00:00Z`);
       missing.push({ rail, expectedBy });
@@ -48,11 +54,11 @@ export async function runNightlyIngest(
     for (const f of files) {
       try {
         results.push(await ingestSettlementFile({
-          rail, s3Bucket: f.s3_bucket, s3Key: f.s3_key, trigger: 'schedule',
+          rail, s3Bucket: f.s3Bucket, s3Key: f.s3Key, trigger: 'schedule',
         }));
       } catch (e) {
         // One bad file must not strand the other rail's night (§8).
-        log.error({ err: e, rail, s3Key: f.s3_key }, 'nightly ingest failed for a file');
+        log.error({ err: e, rail, s3Key: f.s3Key }, 'nightly ingest failed for a file');
       }
     }
   }

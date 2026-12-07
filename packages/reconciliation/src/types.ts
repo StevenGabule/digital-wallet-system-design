@@ -1,6 +1,9 @@
 import { AppError, type Money } from '@app/core';
 
-export type Rail = 'bank_ach' | 'card_network';
+export type Rail = 'bank_ach' | 'card_network' | 'card_issuing';
+/** The rails that carry settlement expectations. card_issuing (split 15) settles 14's posted
+ * card movements instead, so it never records one — the database CHECK refuses it too. */
+export type ExpectationRail = Exclude<Rail, 'card_issuing'>;
 export type ReconRecordType = 'settlement' | 'return' | 'chargeback' | 'fee' | 'adjustment';
 export type MatchPass = 'P1' | 'P2' | 'P4' | 'P5';
 
