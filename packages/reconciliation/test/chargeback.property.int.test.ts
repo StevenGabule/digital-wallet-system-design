@@ -393,6 +393,14 @@ describe('§9.1 chargeback invariants under random traffic', () => {
     }
     expect(resolved.some((d) => d.late === true), `seed ${SEED}: a late representment ran`).toBe(true);
 
+    // §6.5: a representment never takes more from the wallet than its chargeback credited.
+    expect(
+      await num(`SELECT count(*)::text AS n FROM card_chargebacks c
+                   JOIN card_transactions r ON r.id = c.representment_card_txn_id
+                  WHERE r.wallet_cents > c.amount_cents`),
+      `seed ${SEED}`,
+    ).toBe(0);
+
     // 6. No executed reversal targets a card movement.
     expect(
       await num(`SELECT count(*)::text AS n FROM reversal_requests r JOIN card_transactions c ON c.ref_id = r.original_ref_id

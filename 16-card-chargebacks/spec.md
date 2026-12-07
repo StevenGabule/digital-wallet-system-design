@@ -437,13 +437,17 @@ A representment `R` is the network taking money back, so it is posted exactly as
 with no open authorization. It reuses that code rather than a copy of it:
 
 ```
-debit  user_wallet       W' = min(R, available)   (0 if the wallet is frozen or closed)
-debit  suspense          S' = R − W'              (only when S' > 0)
+debit  user_wallet       W' = min(R, A, available)   (0 if the wallet is frozen or closed)
+debit  suspense          S' = R − W'                 (only when S' > 0)
 credit card_settlement   R
 ```
 
 - `S' > 0` emits 14's `card.shortfall.recorded`. The cardholder spent money the network has now
   reclaimed, and operations collects it.
+- **The wallet never repays more than the chargeback credited.** `W'` is capped at `A`, so when
+  `R > A` the excess `R − A` goes to suspense, even when the wallet could cover it. `card_settlement`
+  still takes all of `R`: the network is authoritative over what it moved. Whether the excess is
+  the cardholder's, the merchant's or the network's error is for operations to settle.
 - No freeze follows. 10 freezes on a top-up chargeback because that is a fraud signal; a cardholder
   who lost a dispute is not one.
 - The available balance is read with a plain `SELECT` before `postEntries` takes its sorted locks
@@ -460,7 +464,7 @@ The message's path through `receiveNetworkMessage`:
 | The case id is unknown, but the disputed capture has an `approved` chargeback | `503 chargeback_filing_in_progress`: the network answered before tx2 committed. The processor redelivers after the re-drive has filed |
 | No chargeback exists for the case or the capture | Acknowledged `ignored` and recorded. Nothing to debit; 15's report parks the line in suspense |
 | The dispute is already `lost` by the sweeper (a late representment) | Posted anyway: the network has taken the money. The dispute stays closed (terminal), the chargeback → `represented`, and the event carries `late: true` for operations |
-| `R > A` | Posted as sent, and flagged in the event. The network is authoritative over what it moved |
+| `R > A` | `card_settlement` takes all of `R`; the wallet pays at most `A`, and the excess `R − A` goes to suspense. Flagged in the event (`exceedsChargeback`, `excessCents`) for operations |
 
 The handler has the shape of 14's other obligation handlers: one SERIALIZABLE transaction inside
 `asObligation` that claims the event, runs the duplicate checks, and only then calls
@@ -550,7 +554,7 @@ schema walk covers it.
 | `card.issuer_chargeback.requested` | chargebackId, disputeId, userId, amountCents, requiresApproval | 13 |
 | `card.issuer_chargeback.filed` | chargebackId, disputeId, txnId, refId, userId, cardId, amountCents, walletCents, suspenseCents, networkCaseId | 09 index + notify |
 | `card.issuer_chargeback.declined` | chargebackId, disputeId, userId, declineReason | 13 |
-| `card.issuer_chargeback.represented` | chargebackId, disputeId, txnId, refId, userId, cardId, amountCents, suspenseCents, late, exceedsChargeback | 09 index + notify; 13 when `late` or `exceedsChargeback` |
+| `card.issuer_chargeback.represented` | chargebackId, disputeId, txnId, refId, userId, cardId, amountCents, suspenseCents, late, exceedsChargeback, excessCents | 09 index + notify; 13 when `late` or `exceedsChargeback` |
 | `card.issuer_chargeback.unapplied` | chargebackId, txnId, refId, userId, amountCents | 13 (operations) |
 | `card.issuer_chargeback.window_missed` | disputeId, userId, captureTxnId | 13 (operations) |
 | `card.issuer_chargeback.refund_after_filing` | chargebackId, disputeId, refundCardTxnId, authorizationId, amountCents (the refund's) | 13 (operations) |

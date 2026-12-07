@@ -406,12 +406,13 @@ exports, exactly as 10's own dispute reads do.
 - **What the cardholder kept.** 10's `closeIfSettled` reports `amountReversedCents`. For a
   cardholder dispute it is the chargeback less any representment, not the dispute amount.
 
-**V7 — D7 ships in 09's `fix/card-reversal-guard`, not here.** 09 claimed `reversals.ts` for a
-stand-alone fix of spec §6.7, ahead of this split. This split therefore does not touch the file.
-- **Until it merges:** 0033's guard (D2) still refuses any database 10 has already corrupted. The
-  property test checks §9.1 #6 over its own run, which makes no reversal requests.
-- **When it merges:** its `card-reversal-guard.int.test.ts` discharges DoD 2's reversal half and
-  the intake row "10's full and partial reversal of a card movement is `409`".
+**V7 — D7 shipped separately, in 09's PR #15 (`c1be1b5`).** 09 claimed `reversals.ts` for a
+stand-alone fix of spec §6.7, so this split does not touch the file.
+- **What it covers:** the guard sits in `requestReversal` and `executeReversal`. It refuses every
+  `card_transactions` kind and every shape with a target ref, `representment_restore` included.
+- **What discharges the DoD:** its `card-reversal-guard.int.test.ts` covers DoD 2's reversal half
+  and the intake row "10's full and partial reversal of a card movement is `409`". 0033's guard
+  (D2) covers any database 10 had already corrupted before either merged.
 
 **V8 — where the Stage C and D suites live.**
 - **The property test:** `packages/reconciliation/test/chargeback.property.int.test.ts`. It drives
@@ -425,3 +426,15 @@ stand-alone fix of spec §6.7, ahead of this split. This split therefore does no
 
 **V9 — the manifest block lists 15 as well.** `project-manifest.md`'s `SPLIT_MANIFEST` comment
 stopped at 14: 15 never added itself. D21 adds both 15 and 16.
+
+**V10 — a representment over the chargeback no longer debits the wallet beyond `A` (security
+review of the merged split, medium).**
+- **Finding:** spec §6.5 posted `R > A` as sent through 14's debit, so a wallet that could cover
+  `R` repaid more than the chargeback had credited it.
+- **Fix, agreed with the spec owner (09):** `postNetworkDebit` takes an optional `walletCapCents`,
+  and the representment passes `A`. `card_settlement` still takes all of `R`; the excess goes to
+  suspense with 14's shortfall event, and the represented event carries `excessCents`. Spec §6.5
+  and §7 say so. A representment test pins the legs, and the property test checks that no
+  representment's wallet leg exceeds its chargeback.
+- **The same review's high finding** (10's reversal path accepted card movements, so a purchase
+  could be both charged back and reversed) is D7, closed by 09's PR #15 (V7).
