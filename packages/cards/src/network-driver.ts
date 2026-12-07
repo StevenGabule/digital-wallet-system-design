@@ -16,6 +16,7 @@ import type {
   IncrementalAuthorizationMessage,
   NetworkMessage,
   RefundMessage,
+  RepresentmentMessage,
   ReversalMessage,
 } from './types.ts';
 
@@ -140,6 +141,29 @@ export class IssuingNetworkDriver {
       currency: 'USD',
       merchantName: opts.merchantName ?? 'BLUE BOTTLE COFFEE',
       merchantMcc: opts.merchantMcc ?? '5814',
+    });
+  }
+
+  /** Split 16 §4: the merchant answers a filed chargeback and takes `amountCents` back. */
+  representChargeback(
+    cardToken: string,
+    opts: {
+      networkCaseId: string;
+      disputedNetworkTxnId: string;
+      amountCents: number;
+      networkTxnId?: string;
+      reasonCode?: string;
+    },
+  ): Promise<SignedNetworkMessage<RepresentmentMessage>> {
+    return this.sign({
+      eventId: networkId('nev'),
+      type: 'chargeback.representment',
+      cardToken,
+      networkCaseId: opts.networkCaseId,
+      disputedNetworkTxnId: opts.disputedNetworkTxnId,
+      networkTxnId: opts.networkTxnId ?? networkId('nrp'),
+      amountCents: opts.amountCents,
+      reasonCode: opts.reasonCode ?? 'credit_issued',
     });
   }
 }

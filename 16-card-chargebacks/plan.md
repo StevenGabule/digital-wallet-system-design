@@ -137,9 +137,12 @@ copies `rvr_no_self_approval` and `rvr_four_eyes` as `icb_no_self_approval` and 
 - **No `reversesRefId`.** The chargeback is a network movement that 15 settles, not a reversal of the
   capture's posting group. 02's cap on reversals sums against the original group, so the later
   representment debit would trip it. The chargeback has its own caps instead:
-  - the amount cap exactly as spec §6.3 defines it (review S1 may widen it to subtract refunds linked
-    by authorization), checked in tx1 and again in tx2 under the capture lock;
-  - the unique `capture_txn_id`.
+  - the amount cap exactly as spec §6.3 defines it (`chargeable`, net of refunds linked by
+    authorization and of live chargebacks on sibling captures), checked in tx1 and re-checked by
+    `approveChargeback`, both SERIALIZABLE with plain reads. Neither tx2 nor the re-drive re-checks
+    it: once the processor accepts, the network holds the chargeback and the ledger must follow
+    (spec S1a). A refund after approval is reported by 14's handler as `refund_after_filing`;
+  - the partial unique indexes `icb_one_live_per_dispute` and `icb_one_live_per_capture` (spec S4).
 
   Reviewed (Q1): 02 uses `reversesRefId` only to let a reversal debit a frozen account, and these
   postings are a credit and a debit that `splitClearing` already zeroes on a frozen wallet. 0021's
@@ -354,4 +357,71 @@ finding S1, the amount cap, belongs to the spec, and D11 follows whatever spec �
 
 ## 5. Deviations found while building
 
-None yet. The build has not started.
+**V1 — the re-created CHECKs keep Postgres's generated names, and a fourth one joins them.**
+- **Names:** D1 named `ict_kind` and `recon_record_type`. 0033 instead drops and re-adds
+  `card_transactions_kind_check` and `recon_records_record_type_check` under the names Postgres
+  generated for 14's and 11's inline CHECKs, as 15's 0030 did. No reader of `pg_constraint` has to
+  learn a second name for the same rule.
+- **The fourth CHECK:** the representment arrives on 14's webhook as a sixth message type, so
+  `card_network_events_event_type_check` is widened too. D1 missed it; the first representment
+  would have failed its insert.
+- **0034 validates four, not three.** The upgrade test (`chargeback-upgrade.int.test.ts`; 14's
+  `upgrade.int.test.ts` keeps its name) pins all four names and their `convalidated`.
+
+**V2 — the shared debit, as built.**
+- **The kind, not a header type:** D11's signature passed `headerType` beside `kind`. The header
+  type is a function of the kind (`capture` and `force_capture` → `card_purchase`,
+  `representment` → `card_representment`), so `movements.ts` maps it and a caller cannot pair the
+  wrong two.
+- **The shortfall event leaves the body too:** D11 kept `card.shortfall.recorded` inside the
+  shared debit. Moving only the purchase event out (P1) put the shortfall ahead of the purchase,
+  and 14's lifecycle suite pins the order. `recordShortfall` now builds the event, and each caller
+  emits it after its own, so 14's suites pass unchanged.
+
+**V3 — `decline_reason` must start with a letter and carry no PAN.** D20 gave `^[a-z0-9_]{1,64}$`.
+An all-digit code could be a card number, so the CHECK is `^[a-z][a-z0-9_]{0,63}$` plus
+`NOT contains_pan_like`. `recordDecline` maps any answer outside the shape to `unspecified`, so a
+processor's odd code cannot block the decline from being stored.
+
+**V4 — 10's network paths now ignore cardholder disputes (security review, medium).**
+- **Finding:** filing copies the processor's case id into `disputes.network_case_id`, as D5 asked.
+  10's `ingestChargeback` (a resend) and its network-outcome route find a dispute by that column
+  alone, so a network-side message naming a cardholder case id could resolve the cardholder's
+  dispute outside §6.2's table.
+- **Fix:** all three paths require `source = 'network'`. A resend that finds a cardholder dispute
+  is `409 network_case_conflict`. A test in the intake suite proves the outcome route refuses.
+
+**V5 — the reads take no principal.** `getChargeback` and `listChargebacks` are plain reads. The
+routes enforce `support:dispute:read` through 10's `requireAgent`, which `@app/support-ops` now
+exports, exactly as 10's own dispute reads do.
+
+**V6 — §6.2's rules, as built.**
+- **No deadline check on the way into `evidence_submitted`.** 10's `transitionDispute` refuses
+  that transition once `respond_by_at` has passed. Before filing, a cardholder dispute's
+  `respond_by_at` is the filing deadline, which the request already checked (§6.3). Once the
+  processor has accepted, the network holds the chargeback, so a re-drive that lands after the
+  deadline must still post. The check is therefore skipped for source `cardholder`.
+- **`window_missed` waits for an approved filing.** The marker skips a dispute whose chargeback is
+  `approved`: the tick is still filing it, and the notice would be false.
+- **What the cardholder kept.** 10's `closeIfSettled` reports `amountReversedCents`. For a
+  cardholder dispute it is the chargeback less any representment, not the dispute amount.
+
+**V7 — D7 ships in 09's `fix/card-reversal-guard`, not here.** 09 claimed `reversals.ts` for a
+stand-alone fix of spec §6.7, ahead of this split. This split therefore does not touch the file.
+- **Until it merges:** 0033's guard (D2) still refuses any database 10 has already corrupted. The
+  property test checks §9.1 #6 over its own run, which makes no reversal requests.
+- **When it merges:** its `card-reversal-guard.int.test.ts` discharges DoD 2's reversal half and
+  the intake row "10's full and partial reversal of a card movement is `409`".
+
+**V8 — where the Stage C and D suites live.**
+- **The property test:** `packages/reconciliation/test/chargeback.property.int.test.ts`. It drives
+  15's ingest, and `@app/reconciliation` already reads `@app/cards`, never the reverse. Its
+  four-eyes fates and the merchant's answers cycle through every shape, so a seed cannot skip one.
+  Six seeds pass.
+- **The read side:** `packages/cards/test/chargeback-read-side.int.test.ts`. It also pins P1: a
+  representment adds no second `card.purchase.captured`.
+- **13's audit:** the by-construction suite now pins `icb_no_self_approval` and `icb_four_eyes`
+  beside 10's two, and the route-classification probe registers `chargebackRoutes`.
+
+**V9 — the manifest block lists 15 as well.** `project-manifest.md`'s `SPLIT_MANIFEST` comment
+stopped at 14: 15 never added itself. D21 adds both 15 and 16.

@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@app/cards": "*",
     "@app/config": "*",
     "@app/core": "*",
     "@app/db": "*",

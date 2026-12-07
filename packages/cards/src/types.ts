@@ -98,6 +98,61 @@ export interface ProvisionedCard {
  */
 export interface CardIssuingProcessor {
   provisionCard(req: { cardId: string; userId: string; form: CardForm }): Promise<ProvisionedCard>;
+  /**
+   * Split 16 §4: file an issuer chargeback with the network. Idempotent on `chargebackId`: a
+   * re-drive after a lost answer gets the same answer. Throws when the processor cannot be
+   * reached; the caller leaves the chargeback `approved` for the tick to file.
+   */
+  fileChargeback(req: FileChargebackRequest): Promise<FileChargebackAnswer>;
+}
+
+// ── Split 16: issuer chargebacks ────────────────────────────────────────────────────────────
+
+export const CHARGEBACK_REASONS = [
+  'fraud', 'not_received', 'not_as_described', 'duplicate', 'incorrect_amount', 'credit_not_processed',
+] as const;
+export type ChargebackReason = (typeof CHARGEBACK_REASONS)[number];
+
+export type ChargebackStatus =
+  | 'pending_approval' | 'approved' | 'filed' | 'represented'
+  | 'rejected' | 'network_declined' | 'expired';
+
+export interface FileChargebackRequest {
+  chargebackId: string;
+  /** The capture's network id. */
+  disputedNetworkTxnId: string;
+  amountCents: number;
+  reason: ChargebackReason;
+  evidence: { evidenceId: string; sha256: string; contentType: string }[];
+}
+
+export type FileChargebackAnswer =
+  | { accepted: true; networkCaseId: string; networkTxnId: string; respondByAt: string | null }
+  | { accepted: false; declineReason: string };
+
+export interface CardChargeback {
+  id: string;
+  disputeId: string;
+  captureTxnId: string;
+  cardId: string;
+  userId: string;
+  amountCents: number;
+  reason: ChargebackReason;
+  status: ChargebackStatus;
+  requiresApproval: boolean;
+  requestedByAgentId: string;
+  approvedByAgentId: string | null;
+  approvedAt: Date | null;
+  rejectedReason: string | null;
+  declineReason: string | null;
+  expiresAt: Date;
+  networkCaseId: string | null;
+  filedAt: Date | null;
+  respondByAt: Date | null;
+  chargebackCardTxnId: string | null;
+  representmentCardTxnId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
 }
 
 // ── Inbound network messages (§5, §6.2–§6.6) ──────────────────────────────────────────────
@@ -154,12 +209,23 @@ export interface RefundMessage extends MessageBase, MerchantFields {
   currency: string;
 }
 
+/** Split 16 §4: the merchant's answer to a filed chargeback, taking money back. */
+export interface RepresentmentMessage extends MessageBase {
+  type: 'chargeback.representment';
+  networkCaseId: string;
+  disputedNetworkTxnId: string;
+  networkTxnId: string;
+  amountCents: number;
+  reasonCode: string;
+}
+
 export type NetworkMessage =
   | AuthorizationRequestMessage
   | IncrementalAuthorizationMessage
   | ReversalMessage
   | ClearingMessage
-  | RefundMessage;
+  | RefundMessage
+  | RepresentmentMessage;
 
 export type NetworkMessageType = NetworkMessage['type'];
 
@@ -191,6 +257,12 @@ export type NetworkResponse =
         | 'duplicate_clearing'
         | 'refunded'
         | 'duplicate_refund';
+      cardTransactionId: string | null;
+    }
+  | {
+      type: 'chargeback.representment';
+      received: true;
+      outcome: 'represented' | 'duplicate_representment' | 'ignored';
       cardTransactionId: string | null;
     };
 

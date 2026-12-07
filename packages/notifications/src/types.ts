@@ -8,7 +8,8 @@ export type NotificationKind =
   | 'refund_received' | 'reversal_posted' | 'request_received'
   | 'request_accepted' | 'request_declined' | 'dispute_opened'
   | 'dispute_resolved' | 'account_frozen' | 'statement_ready'
-  | 'card_authorized' | 'card_declined'; // split 14 (plan D9)
+  | 'card_authorized' | 'card_declined' // split 14 (plan D9)
+  | 'card_chargeback_credited' | 'card_chargeback_represented'; // split 16 (plan D18)
 
 export interface NotificationMessage {
   /** `${eventId}:${userId}:${channel}` — stable across retries, the provider's dedupe key. */

@@ -29,8 +29,9 @@ import type { DisputeStatus, ReversalShape } from './index.ts';
 const inTx = <T>(fn: (tx: Tx) => Promise<T>): Promise<T> =>
   withTransaction(fn, { isolation: 'serializable' });
 
-/** §6.10: agents are principals whose userId matches ^agt_. Scope alone is not enough. */
-function requireAgent(scope: Scope) {
+/** §6.10: agents are principals whose userId matches ^agt_. Scope alone is not enough.
+ *  Exported for 16's chargeback routes (plan D4), which services/support mounts beside these. */
+export function requireAgent(scope: Scope) {
   const scopeCheck = requireScopes(scope);
   return [
     scopeCheck,
@@ -63,6 +64,47 @@ function evidenceBody(body: unknown): { contentType: string; byteSize: number; s
     sha256: b.sha256,
     ...(typeof b.note === 'string' ? { note: b.note } : {}),
   };
+}
+
+/** Split 16 §5: the cardholder's view of the live (or last) chargeback on their dispute. */
+async function cardholderChargeback(disputeId: string): Promise<Record<string, unknown> | null> {
+  const { rows } = await query<{ status: string; amount_cents: string; filed_at: Date | null; respond_by_at: Date | null }>(
+    `SELECT status, amount_cents::text AS amount_cents, filed_at, respond_by_at
+       FROM card_chargebacks WHERE dispute_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1`,
+    [disputeId],
+  );
+  const r = rows[0];
+  if (r === undefined) return null;
+  return {
+    status: r.status,
+    amountCents: Number(r.amount_cents),
+    filedAt: r.filed_at?.toISOString() ?? null,
+    respondByAt: r.respond_by_at?.toISOString() ?? null,
+  };
+}
+
+/**
+ * Split 16 §5: refunds 16 §6.3's cap cannot net, because no authorization links them: the
+ * card's refunds since the capture that carry its merchant name. The agent weighs them.
+ */
+async function unlinkedRefunds(captureRefId: string): Promise<Record<string, unknown>[]> {
+  const { rows } = await query<{ id: string; ref_id: string; amount_cents: string; merchant_name: string; created_at: Date }>(
+    `SELECT r.id, r.ref_id, r.amount_cents::text AS amount_cents, r.merchant_name, r.created_at
+       FROM card_transactions cap
+       JOIN card_transactions r
+         ON r.card_id = cap.card_id AND r.kind = 'refund' AND r.authorization_id IS NULL
+        AND r.merchant_name = cap.merchant_name AND r.created_at >= cap.created_at
+      WHERE cap.ref_id = $1
+      ORDER BY r.created_at, r.id`,
+    [captureRefId],
+  );
+  return rows.map((r) => ({
+    cardTransactionId: r.id,
+    refId: r.ref_id,
+    amountCents: Number(r.amount_cents),
+    merchantName: r.merchant_name,
+    createdAt: r.created_at.toISOString(),
+  }));
 }
 
 export function supportRoutes(): FastifyPluginAsync {
@@ -138,6 +180,7 @@ export function supportRoutes(): FastifyPluginAsync {
         reasonCode: dispute.reasonCode,
         evidence,
         transitions,
+        ...(dispute.source === 'cardholder' ? { chargeback: await cardholderChargeback(id) } : {}),
       };
     });
 
@@ -166,7 +209,9 @@ export function supportRoutes(): FastifyPluginAsync {
       const body = (request.body ?? {}) as { reasonText?: string };
       const dispute = await inTx(async (tx) => {
         const row = await lockDispute(tx, id);
-        if (row.claimant_user_id !== p.userId || row.source !== 'customer' || row.status !== 'open') {
+        // Split 16: a cardholder may withdraw too, while no chargeback has moved it past open.
+        const withdrawable = row.source === 'customer' || row.source === 'cardholder';
+        if (row.claimant_user_id !== p.userId || !withdrawable || row.status !== 'open') {
           throw new AppError({ code: 'dispute_not_withdrawable', httpStatus: 409, message: 'cannot withdraw this dispute' });
         }
         return transitionDispute(tx, { kind: 'user', principal: p }, id, 'closed', {
@@ -215,7 +260,8 @@ export function supportRoutes(): FastifyPluginAsync {
         `SELECT from_status, to_status, actor_kind, reason_code, created_at FROM dispute_transitions WHERE dispute_id = $1 ORDER BY id`,
         [id],
       );
-      return { dispute, evidence, transitions, subjectLegs };
+      if (dispute.source !== 'cardholder') return { dispute, evidence, transitions, subjectLegs };
+      return { dispute, evidence, transitions, subjectLegs, unlinkedRefunds: await unlinkedRefunds(dispute.subjectRefId) };
     });
 
     fastify.post('/support/disputes/:id/assign', { preHandler: requireAgent('support:dispute:write') }, async (request) => {
@@ -269,11 +315,13 @@ export function supportRoutes(): FastifyPluginAsync {
       if (body?.outcome !== 'reversed' && body?.outcome !== 'upheld') {
         throw new ValidationError('outcome must be reversed or upheld');
       }
-      const { rows } = await query<{ network_case_id: string | null }>(
-        `SELECT network_case_id FROM disputes WHERE id = $1`,
+      const { rows } = await query<{ network_case_id: string | null; source: string }>(
+        `SELECT network_case_id, source FROM disputes WHERE id = $1`,
         [id],
       );
-      if (rows[0]?.network_case_id == null) {
+      // Split 16: a filed cardholder dispute has a case id too, but the network answers it
+      // through 14's representment webhook, never through this hook.
+      if (rows[0]?.network_case_id == null || rows[0].source !== 'network') {
         throw new AppError({ code: 'not_a_network_dispute', httpStatus: 409, message: 'no network case' });
       }
       const dispute = await inTx((tx) =>

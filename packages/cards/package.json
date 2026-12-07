@@ -15,6 +15,7 @@
     "@app/ledger": "*",
     "@app/outbox": "*",
     "@app/rails": "*",
+    "@app/support-ops": "*",
     "fastify": "^5.10.0"
   }
 }

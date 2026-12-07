@@ -125,6 +125,9 @@ export async function openCustomerDispute(
   if (header === undefined) {
     throw new AppError({ code: 'transaction_not_found', httpStatus: 404, message: 'no such transaction' });
   }
+  // Split 16 §6.1: a card movement is disputed with the network, never reversed in our ledger.
+  const movement = await cardMovementByRef(tx, input.refId);
+  if (movement !== undefined) return openCardholderDispute(tx, p, input, header, movement);
   // The caller must be a party — the leg on THEIR wallet is the subject.
   const legs = await loadGroupLegs(tx, input.refId);
   const mine = legs.find((l) => l.accountKind === 'user_wallet');
@@ -195,6 +198,146 @@ export async function openCustomerDispute(
   return { dispute: mapDispute(dispute), created: true };
 }
 
+// ── split 16 §6.1: a cardholder disputing a card purchase ──────────────────────────────────
+
+interface CardMovementRow {
+  id: string;
+  kind: 'capture' | 'force_capture' | 'refund' | 'chargeback' | 'representment';
+  user_id: string;
+  wallet_account_id: string;
+  amount_cents: string;
+  created_at: Date;
+}
+
+const DISPUTABLE_CARD_KINDS = new Set(['capture', 'force_capture']);
+
+async function cardMovementByRef(tx: Tx, refId: string): Promise<CardMovementRow | undefined> {
+  const { rows } = await tx.query<CardMovementRow>(
+    `SELECT ct.id, ct.kind, ct.user_id, c.wallet_account_id, ct.amount_cents::text AS amount_cents, ct.created_at
+       FROM card_transactions ct JOIN cards c ON c.id = ct.card_id
+      WHERE ct.ref_id = $1`,
+    [refId],
+  );
+  return rows[0];
+}
+
+/**
+ * The caller must own the card movement, not a wallet leg: a capture that suspense fronted in
+ * full has no wallet leg (plan D6). The card's status is ignored, because a fraud dispute
+ * usually follows a cancel. `respond_by_at` holds the network's next date: here, the last
+ * day a chargeback can be filed.
+ */
+async function openCardholderDispute(
+  tx: Tx,
+  p: Principal,
+  input: { refId: string; reasonCode: string; reasonText?: string },
+  header: { id: string; status: string; created_at: Date },
+  movement: CardMovementRow,
+): Promise<{ dispute: Dispute; created: boolean }> {
+  if (!DISPUTABLE_CARD_KINDS.has(movement.kind)) {
+    throw new ConflictError('card_movement_not_disputable', `a card ${movement.kind} cannot be disputed`);
+  }
+  if (movement.user_id !== p.userId) {
+    throw new AppError({ code: 'not_your_transaction', httpStatus: 403, message: 'not a party to this transaction' });
+  }
+  const windowDays = getConfig().support.disputeFilingWindowDays;
+  if (Date.now() - movement.created_at.getTime() > windowDays * 86_400_000) {
+    throw new ConflictError('dispute_window_expired', `disputes must be filed within ${windowDays} days`);
+  }
+  if (header.status === 'reversed') {
+    throw new ConflictError('already_reversed', 'this transaction is already fully reversed');
+  }
+  const live = await liveClaim(tx, input.refId, p.userId);
+  if (live !== undefined) return { dispute: mapDispute(live), created: false };
+
+  const filingDays = getConfig().cardIssuing.chargebackFilingDays;
+  const respondByAt = new Date(movement.created_at.getTime() + filingDays * 86_400_000);
+  const { rows } = await tx.query<DisputeRow>(
+    `INSERT INTO disputes
+       (id, source, claimant_user_id, subject_ref_id, subject_txn_id, subject_account_id,
+        amount_cents, reason_code, reason_text, respond_by_at)
+     VALUES ($1, 'cardholder', $2, $3, $4, $5, $6, $7, $8, $9)
+     ON CONFLICT (subject_ref_id, claimant_user_id) WHERE source = 'cardholder' AND status <> 'closed'
+     DO NOTHING
+     RETURNING *`,
+    [
+      newId('dsp'), p.userId, input.refId, header.id, movement.wallet_account_id,
+      movement.amount_cents, input.reasonCode, input.reasonText ?? null, respondByAt,
+    ],
+  );
+  const dispute = rows[0];
+  if (dispute === undefined) {
+    return { dispute: mapDispute((await liveClaim(tx, input.refId, p.userId)) as DisputeRow), created: false };
+  }
+  await enqueueEvent(tx, {
+    type: 'dispute.opened',
+    aggregateId: dispute.id,
+    payload: {
+      disputeId: dispute.id,
+      source: 'cardholder',
+      subjectRefId: input.refId,
+      subjectTxnId: header.id,
+      claimantUserId: p.userId,
+      userId: p.userId,
+      amountCents: Number(movement.amount_cents),
+      reasonCode: input.reasonCode,
+      respondByAt: respondByAt.toISOString(),
+    },
+  });
+  await writeAudit(tx, {
+    correlationId: correlationId(),
+    actorKind: 'user',
+    actorId: p.userId,
+    actorScopes: p.scopes,
+    action: 'dispute.open',
+    subjectKind: 'dispute',
+    subjectId: dispute.id,
+    before: null,
+    after: { status: 'open', refId: input.refId, source: 'cardholder' },
+    reasonCode: input.reasonCode,
+  });
+  return { dispute: mapDispute(dispute), created: true };
+}
+
+/** Any source: a purchase disputed as `customer` before split 16 stays that dispute. */
+async function liveClaim(tx: Tx, refId: string, userId: string): Promise<DisputeRow | undefined> {
+  const { rows } = await tx.query<DisputeRow>(
+    `SELECT * FROM disputes
+      WHERE subject_ref_id = $1 AND claimant_user_id = $2 AND status <> 'closed'
+      ORDER BY opened_at LIMIT 1`,
+    [refId, userId],
+  );
+  return rows[0];
+}
+
+export interface FilingEvidence {
+  evidenceId: string;
+  sha256: string;
+  contentType: string;
+}
+
+/**
+ * Split 16 (plan D4): the evidence a chargeback filing sends, by reference only. The processor
+ * receives ids and hashes, never notes or object keys. Read outside any transaction, because
+ * the processor call it feeds is made outside one.
+ */
+export async function evidenceForFiling(q: Pick<Tx, 'query'>, disputeId: string): Promise<FilingEvidence[]> {
+  const { rows } = await q.query<{ id: string; sha256: string; content_type: string }>(
+    `SELECT id, sha256, content_type FROM dispute_evidence WHERE dispute_id = $1 ORDER BY created_at, id`,
+    [disputeId],
+  );
+  return rows.map((r) => ({ evidenceId: r.id, sha256: r.sha256, contentType: r.content_type }));
+}
+
+/** Split 16 §6.3: tx2 stamps what the network now holds, as 10's representment does. */
+export async function markEvidenceSubmitted(tx: Tx, disputeId: string): Promise<void> {
+  await tx.query(
+    `UPDATE dispute_evidence SET submitted_to_network_at = now()
+      WHERE dispute_id = $1 AND submitted_to_network_at IS NULL`,
+    [disputeId],
+  );
+}
+
 // ── §6.5 network-initiated, off 05's relay ────────────────────────────────────────────────
 
 export interface CardNetworkChargebackEvent {
@@ -247,7 +390,13 @@ export async function ingestChargeback(
       `SELECT * FROM disputes WHERE network_case_id = $1`,
       [event.networkCaseId],
     );
-    return mapDispute(existing[0] as DisputeRow);
+    const found = existing[0] as DisputeRow;
+    if (found.source !== 'network') {
+      // Split 16: the case id belongs to a cardholder chargeback the platform filed. Never hand
+      // that dispute to the acquiring path.
+      throw new ConflictError('network_case_conflict', 'the case id belongs to another kind of dispute');
+    }
+    return mapDispute(found);
   }
   const dispute = rows[0];
 
@@ -313,8 +462,10 @@ export async function ingestChargebackOutcome(
   tx: Tx,
   event: { providerEventId: string; networkCaseId: string; outcome: 'reversed' | 'upheld' },
 ): Promise<Dispute> {
+  // Split 16: a filed cardholder dispute carries the card processor's case id too, and only
+  // its representment (14's webhook) or the deadline sweeper may resolve it.
   const { rows } = await tx.query<DisputeRow>(
-    `SELECT * FROM disputes WHERE network_case_id = $1 FOR UPDATE`,
+    `SELECT * FROM disputes WHERE network_case_id = $1 AND source = 'network' FOR UPDATE`,
     [event.networkCaseId],
   );
   const dispute = rows[0];
@@ -363,7 +514,12 @@ export async function transitionDispute(
   actor: SupportActor,
   disputeId: string,
   to: DisputeStatus,
-  input: { reasonCode: string; reasonText?: string },
+  input: {
+    reasonCode: string;
+    reasonText?: string;
+    /** Split 16 §6.2: the cardholder rows name their own resolution (network_reversed, …). */
+    resolution?: DisputeResolution;
+  },
 ): Promise<Dispute> {
   const dispute = await lockDispute(tx, disputeId);
   if (!transitionAllowed(dispute.status, to, actorKind(actor), dispute.source)) {
@@ -379,14 +535,30 @@ export async function transitionDispute(
       throw new ConflictError('evidence_required', 'uphold requires a reversal request for this dispute');
     }
   }
-  if ((to === 'evidence_submitted' || dispute.source === 'network') && dispute.respond_by_at !== null) {
-    if (to === 'evidence_submitted' && dispute.respond_by_at.getTime() <= Date.now()) {
-      throw new ConflictError('response_window_expired', 'the representment window has closed');
+  if (dispute.source === 'cardholder' && to === 'won' && actor.kind === 'agent') {
+    // §6.2: a denial cannot strand a chargeback the network may be about to accept.
+    const { rows } = await tx.query(
+      `SELECT 1 FROM card_chargebacks WHERE dispute_id = $1 AND status IN ('pending_approval', 'approved')`,
+      [disputeId],
+    );
+    if (rows.length > 0) {
+      throw new ConflictError('chargeback_in_progress', 'resolve the pending chargeback before denying the claim');
     }
+  }
+  // A cardholder filing checks its deadline at request time (16 §6.3). Once the processor has
+  // accepted, the network holds the chargeback, so a re-drive after the deadline must post.
+  if (
+    to === 'evidence_submitted' &&
+    dispute.source !== 'cardholder' &&
+    dispute.respond_by_at !== null &&
+    dispute.respond_by_at.getTime() <= Date.now()
+  ) {
+    throw new ConflictError('response_window_expired', 'the representment window has closed');
   }
 
   const resolution: DisputeResolution | null =
-    to === 'won' ? 'denied'
+    input.resolution !== undefined ? input.resolution
+    : to === 'won' ? 'denied'
     : to === 'lost' && actor.kind === 'agent' ? (Number(dispute.amount_cents) > 0 ? 'reversed_full' : 'reversed_full')
     : to === 'closed' && actor.kind === 'user' ? 'withdrawn'
     : null;
@@ -435,6 +607,8 @@ export async function closeIfSettled(tx: Tx, disputeId: string): Promise<void> {
     [disputeId],
   );
   if (pending.length > 0) return; // still owes a posting — stays won/lost
+  const amountReversedCents =
+    dispute.source === 'cardholder' ? await cardholderReversedCents(tx, disputeId) : Number(dispute.amount_cents);
   await recordTransition(
     tx,
     dispute,
@@ -453,9 +627,21 @@ export async function closeIfSettled(tx: Tx, disputeId: string): Promise<void> {
       disputeId,
       resolution: dispute.resolution,
       userId: dispute.claimant_user_id,
-      amountReversedCents: Number(dispute.amount_cents),
+      amountReversedCents,
     },
   });
+}
+
+/** Split 16: what the cardholder kept, the chargeback less any representment. */
+async function cardholderReversedCents(tx: Tx, disputeId: string): Promise<number> {
+  const { rows } = await tx.query<{ kept: string }>(
+    `SELECT (cb.amount_cents - COALESCE(r.amount_cents, 0))::text AS kept
+       FROM card_chargebacks cb
+       LEFT JOIN card_transactions r ON r.id = cb.representment_card_txn_id
+      WHERE cb.dispute_id = $1 AND cb.status IN ('filed', 'represented')`,
+    [disputeId],
+  );
+  return Math.max(0, Number(rows[0]?.kept ?? 0));
 }
 
 export async function assignDispute(
@@ -556,12 +742,21 @@ export async function submitRepresentment(tx: Tx, p: Principal, disputeId: strin
   return updated;
 }
 
-/** §6.6's timers: warn at −72 h, expire to lost at the deadline. Idempotent. */
-export async function sweepDisputeDeadlines(now: Date = new Date()): Promise<{ expired: number; warned: number }> {
+/**
+ * §6.6's timers, plus split 16 §6.2's three cardholder rules. Idempotent: every transition
+ * re-asserts its precondition under the dispute lock, and every notice is guarded by its
+ * marker column (16 §3.3), so a re-run on the same tick or a later one does nothing.
+ */
+export async function sweepDisputeDeadlines(
+  now: Date = new Date(),
+): Promise<{ expired: number; warned: number; windowMissed: number }> {
   let expired = 0;
+  // Network disputes expire to lost at the deadline. A cardholder dispute expires only once
+  // filed: the merchant's representment window passed with nothing from the network.
   const { rows: due } = await query<{ id: string }>(
     `SELECT id FROM disputes
-      WHERE source = 'network' AND status IN ('open', 'under_review', 'evidence_submitted')
+      WHERE ((source = 'network' AND status IN ('open', 'under_review', 'evidence_submitted'))
+          OR (source = 'cardholder' AND status = 'evidence_submitted'))
         AND respond_by_at <= $1
       LIMIT 50`,
     [now],
@@ -570,8 +765,17 @@ export async function sweepDisputeDeadlines(now: Date = new Date()): Promise<{ e
     await withTransaction(
       async (tx) => {
         const dispute = await lockDispute(tx, id);
-        if (!['open', 'under_review', 'evidence_submitted'].includes(dispute.status)) return;
         if (dispute.respond_by_at === null || dispute.respond_by_at.getTime() > now.getTime()) return;
+        if (dispute.source === 'cardholder') {
+          if (dispute.status !== 'evidence_submitted') return;
+          await transitionDispute(tx, { kind: 'system', serviceId: 'support:deadline' }, id, 'lost', {
+            reasonCode: 'representment_window_passed',
+            resolution: await chargebackResolution(tx, dispute),
+          });
+          expired += 1;
+          return;
+        }
+        if (!['open', 'under_review', 'evidence_submitted'].includes(dispute.status)) return;
         await recordTransition(
           tx,
           dispute,
@@ -590,16 +794,49 @@ export async function sweepDisputeDeadlines(now: Date = new Date()): Promise<{ e
       { isolation: 'serializable' },
     );
   }
+
+  // 16 §6.2: a cardholder filing window that passed unfiled. A notice, never a transition: the
+  // missed window is the platform's failure, so an agent must still resolve the dispute. A
+  // request the processor is still answering (approved) is not missed yet.
+  let windowMissed = 0;
+  await withTransaction(async (tx) => {
+    const { rows } = await tx.query<{ id: string; claimant_user_id: string; subject_ref_id: string }>(
+      `UPDATE disputes d SET window_missed_at = now(), updated_at = now()
+        WHERE d.source = 'cardholder' AND d.status IN ('open', 'under_review')
+          AND d.respond_by_at <= $1 AND d.window_missed_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM card_chargebacks cb WHERE cb.dispute_id = d.id AND cb.status = 'approved')
+        RETURNING d.id, d.claimant_user_id, d.subject_ref_id`,
+      [now],
+    );
+    for (const d of rows) {
+      const { rows: capture } = await tx.query<{ id: string }>(
+        `SELECT id FROM card_transactions WHERE ref_id = $1`,
+        [d.subject_ref_id],
+      );
+      await enqueueEvent(tx, {
+        type: 'card.issuer_chargeback.window_missed',
+        aggregateId: d.id,
+        payload: { disputeId: d.id, userId: d.claimant_user_id, captureTxnId: capture[0]?.id ?? null },
+      });
+    }
+    windowMissed = rows.length;
+  });
+
+  // Warnings: 72 h ahead for a network dispute (10), 7 days ahead of the filing deadline for a
+  // cardholder one (16). Once each, by marker: 10's warning re-fired on every tick (review Q3).
   let warned = 0;
-  const { rows: near } = await query<{ id: string; respond_by_at: Date }>(
-    `SELECT id, respond_by_at FROM disputes
-      WHERE source = 'network' AND status IN ('open', 'under_review')
-        AND respond_by_at > $1 AND respond_by_at <= $1 + interval '72 hours'`,
-    [now],
-  );
-  for (const dispute of near) {
-    await withTransaction((tx) =>
-      enqueueEvent(tx, {
+  await withTransaction(async (tx) => {
+    const { rows } = await tx.query<{ id: string; respond_by_at: Date }>(
+      `UPDATE disputes SET deadline_warned_at = now(), updated_at = now()
+        WHERE status IN ('open', 'under_review') AND deadline_warned_at IS NULL
+          AND respond_by_at > $1
+          AND ((source = 'network' AND respond_by_at <= $1 + interval '72 hours')
+            OR (source = 'cardholder' AND respond_by_at <= $1 + interval '7 days'))
+        RETURNING id, respond_by_at`,
+      [now],
+    );
+    for (const dispute of rows) {
+      await enqueueEvent(tx, {
         type: 'dispute.deadline_approaching',
         aggregateId: dispute.id,
         payload: {
@@ -607,9 +844,20 @@ export async function sweepDisputeDeadlines(now: Date = new Date()): Promise<{ e
           respondByAt: dispute.respond_by_at.toISOString(),
           hoursRemaining: Math.round((dispute.respond_by_at.getTime() - now.getTime()) / 3_600_000),
         },
-      }),
-    );
-    warned += 1;
-  }
-  return { expired, warned };
+      });
+    }
+    warned = rows.length;
+  });
+  return { expired, warned, windowMissed };
+}
+
+/** 16 §6.2: the chargeback stands. Full when it claimed the whole capture, else partial. */
+async function chargebackResolution(tx: Tx, dispute: DisputeRow): Promise<DisputeResolution> {
+  const { rows } = await tx.query<{ amount_cents: string }>(
+    `SELECT amount_cents::text AS amount_cents FROM card_chargebacks
+      WHERE dispute_id = $1 AND status = 'filed'`,
+    [dispute.id],
+  );
+  const claimed = Number(rows[0]?.amount_cents ?? 0);
+  return claimed >= Number(dispute.amount_cents) ? 'reversed_full' : 'reversed_partial';
 }

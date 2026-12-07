@@ -46,6 +46,34 @@ describe('issuer settlement report (§6.1)', () => {
     ]);
   });
 
+  it('split 16: chargeback and representment lines round trip, with their own trailer totals', () => {
+    const bytes = renderIssuerSettlementReport(DAY, [
+      line(),
+      line({ networkTxnId: 'nrf_0000000000000002', type: 'refund', amountCents: 1_000, interchangeCents: 15 }),
+      line({ networkTxnId: 'cbtxn_aaaaaaaaaaaaaaaa', type: 'chargeback', amountCents: 800, interchangeCents: 12 }),
+      line({ networkTxnId: 'nrp_0000000000000004', type: 'representment', amountCents: 300, interchangeCents: 4 }),
+    ]);
+    const trailer = bytes.toString('utf8').trim().split('\n').at(-1);
+    // purchases, refunds, chargebacks, representments, net interchange (37 + 4 − 15 − 12),
+    // declared net (2500 + 300 − 1000 − 800 − 14)
+    expect(trailer).toBe(`T,${DAY},4,2500,1000,800,300,14,986`);
+    const parsed = issuerParser.parse(bytes);
+    expect(parsed.declaredTotalCents).toBe(986);
+    expect(parsed.records.map((r) => [r.railReference, r.direction, r.recordType, r.feeCents])).toEqual([
+      ['ncl_0000000000000001', 'outbound', 'settlement', 37],
+      ['nrf_0000000000000002', 'inbound', 'settlement', 15],
+      ['cbtxn_aaaaaaaaaaaaaaaa', 'inbound', 'chargeback', 12],
+      ['nrp_0000000000000004', 'outbound', 'representment', 4],
+    ]);
+  });
+
+  it("split 16: 15's 7-field trailer is refused", () => {
+    const t = text([line()]);
+    const seven = t.replace(`T,${DAY},1,2500,0,0,0,37,2463`, `T,${DAY},1,2500,0,37,2463`);
+    expect(seven).not.toBe(t);
+    expect(codeOf(() => parse(seven))).toBe('settlement_file_unparsable');
+  });
+
   it('the header the simulator writes is the header the parser expects', () => {
     expect(text([]).split('\n')[0]).toBe(ISSUER_HEADER);
   });
@@ -95,7 +123,7 @@ describe('issuer settlement report (§6.1)', () => {
 });
 
 describe('line classification (§6.2)', () => {
-  const purchase = { direction: 'outbound' as const, grossCents: 2_500, interchangeCents: 37 };
+  const purchase = { direction: 'outbound' as const, recordType: 'settlement', grossCents: 2_500, interchangeCents: 37 };
   const capture = { id: 'ict_a', kind: 'capture' as const, amountCents: 2_500 };
 
   it.each([
@@ -116,6 +144,29 @@ describe('line classification (§6.2)', () => {
       { ...capture, amountCents: 75 }, false, { kind: 'unexplained', reason: 'mismatch_below_interchange' }],
   ])('%s', (_name, l, movement, settled, expected) => {
     expect(classifyIssuingLine(l, movement, settled)).toEqual(expected);
+  });
+
+  // Split 16 (plan D14): the kind is (record_type, direction), since a chargeback is inbound too.
+  const chargebackLine = { direction: 'inbound' as const, recordType: 'chargeback', grossCents: 800, interchangeCents: 12 };
+  const representmentLine = { direction: 'outbound' as const, recordType: 'representment', grossCents: 300, interchangeCents: 4 };
+  const chargeback = { id: 'ict_c', kind: 'chargeback' as const, amountCents: 800 };
+  const representment = { id: 'ict_r', kind: 'representment' as const, amountCents: 300 };
+  it.each([
+    ['a chargeback line naming its chargeback', chargebackLine, chargeback, { kind: 'matched', movement: chargeback }],
+    ['a chargeback line naming a refund', chargebackLine, { ...chargeback, kind: 'refund' as const },
+      { kind: 'unexplained', reason: 'kind_mismatch' }],
+    ['a refund line naming a chargeback', { ...chargebackLine, recordType: 'settlement' }, chargeback,
+      { kind: 'unexplained', reason: 'kind_mismatch' }],
+    ['a representment line naming its representment', representmentLine, representment,
+      { kind: 'matched', movement: representment }],
+    ['a representment line naming a capture', representmentLine, { ...representment, kind: 'capture' as const },
+      { kind: 'unexplained', reason: 'kind_mismatch' }],
+    ['a purchase line naming a representment', { ...representmentLine, recordType: 'settlement' }, representment,
+      { kind: 'unexplained', reason: 'kind_mismatch' }],
+    ['a chargeback line sent outbound', { ...chargebackLine, direction: 'outbound' as const }, chargeback,
+      { kind: 'unexplained', reason: 'kind_mismatch' }],
+  ])('split 16: %s', (_name, l, movement, expected) => {
+    expect(classifyIssuingLine(l, movement, false)).toEqual(expected);
   });
 });
 

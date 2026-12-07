@@ -92,11 +92,14 @@ describe('the by-construction audit (§6.8)', () => {
   it('the four-eyes constraints exist after every migration in the repo has run', async () => {
     const { rows } = await query<{ conname: string }>(
       `SELECT conname FROM pg_constraint
-        WHERE conname IN ('rvr_no_self_approval', 'rvr_four_eyes')
+        WHERE conname IN ('rvr_no_self_approval', 'rvr_four_eyes', 'icb_no_self_approval', 'icb_four_eyes')
           AND connamespace = current_schema()::regnamespace
         ORDER BY conname`,
     );
-    expect(rows.map((r) => r.conname)).toEqual(['rvr_four_eyes', 'rvr_no_self_approval']);
+    // Split 16 (plan D8) copies 10's two onto card_chargebacks.
+    expect(rows.map((r) => r.conname)).toEqual([
+      'icb_four_eyes', 'icb_no_self_approval', 'rvr_four_eyes', 'rvr_no_self_approval',
+    ]);
     // The executed-ref uniqueness shipped as a UNIQUE INDEX, same enforcement power.
     const { rows: idx } = await query<{ indexname: string }>(
       `SELECT indexname FROM pg_indexes
@@ -219,6 +222,12 @@ describe('the by-construction audit (§6.8)', () => {
     // (issue, activate, freeze, unfreeze via one loop, cancel, controls).
     const cardRoutesSrc = await readFile(join(REPO, 'packages/cards/src/routes.ts'), 'utf8');
     expect(cardRoutesSrc.match(/panGuard\(\)/g)?.length).toBe(5);
+    // Split 16 (plan D19): the two chargeback routes with a body, request and reject. The
+    // reject reason lands in card_chargebacks.rejected_reason.
+    const chargebackRoutesSrc = await readFile(join(REPO, 'packages/cards/src/chargeback-routes.ts'), 'utf8');
+    expect(chargebackRoutesSrc.match(/panGuard\(\)/g)?.length).toBe(2);
+    expect(chargebackRoutesSrc).toMatch(/'\/support\/disputes\/:id\/chargeback',\s*\{ preHandler: \[[^\]]*panGuard\(\)/);
+    expect(chargebackRoutesSrc).toMatch(/'\/support\/card-chargebacks\/:id\/reject',\s*\{ preHandler: \[[^\]]*panGuard\(\)/);
   });
 
   it('no route anywhere accepts accountId + direction + amountCents — the raw-posting shape', async () => {

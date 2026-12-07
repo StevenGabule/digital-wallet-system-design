@@ -132,6 +132,23 @@
         - "idempotence and crash-resume (§6.6) > a crash mid-report resumes to the totals of one clean run, with no line half-applied"
         - "unsettled card movements (§6.4) > a movement past the window opens ONE stale_pending break; a later report auto-resolves it"
         - "§9.1 card settlement invariants under random reports > every invariant holds after six days of perturbed reports, crashes and redeliveries"
+- id: F15
+  statement: Issuer card chargebacks — a cardholder disputes a card purchase, an agent files it with the network under four-eyes, the wallet is credited, and the merchant's representment and 15's report close it (v2)
+  disposition: owned
+  claims:
+    - split: 16-card-chargebacks
+      role: sole
+      tests:
+        - "§6.1 intake > a card purchase opens a cardholder dispute whose respond_by_at is the filing deadline"
+        - "§6.3 below and above the four-eyes threshold > at the threshold it waits; self-approval is 403; a second agent files"
+        - "§6.3 the processor answers > processor unavailable is 503 and leaves the row approved; the tick files it exactly once"
+        - "§6.3 the guards > a linked refund before the request lowers the default amount and the cap, in the 409 and the audit"
+        - "§6.4 the chargeback posting: receivable first > partial with S > 0: cancels the receivable first, then returns cash"
+        - "§6.5 the representment posting > a partial representment is lost/reversed_partial; the cardholder keeps A − R"
+        - "the representment window > closes a fully charged-back dispute as lost/reversed_full, once across ticks"
+        - "§8 races > an approval racing the re-drive yields one posting"
+        - "§6.6 settlement through 15 > chargeback and representment lines settle against their movements; payout moves by the declared net"
+        - "§9.1 chargeback invariants under random traffic > every invariant holds after disputes, filings, representments, ticks and reports"
 - id: N1
   statement: Ledger correctness — zero lost or duplicated funds
   disposition: shared
@@ -316,7 +333,7 @@
   disposition: excluded
   claims: []
 - id: X3
-  statement: No card issuing beyond debit cards on the wallet balance and their settlement (wallet tokens, 3DS, ATM, issuer chargebacks, network fees) — the rest moved to F13 and F14
+  statement: No card issuing beyond debit cards on the wallet balance, their settlement and issuer chargebacks (wallet tokens, 3DS, ATM, network fees, pre-arbitration and arbitration) — the rest moved to F13, F14 and F15
   disposition: excluded
   claims: []
 - id: X4

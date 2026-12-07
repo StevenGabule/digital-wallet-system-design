@@ -13,13 +13,25 @@ export {
   updateSpendingControls,
 } from './cards.ts';
 export {
-  CARD_SETTLEMENT,
   expireCardAuthorizations,
   type NetworkDeps,
   parseNetworkMessage,
   receiveNetworkMessage,
-  SUSPENSE,
 } from './network.ts';
+export { CARD_SETTLEMENT, SUSPENSE } from './movements.ts';
+// Split 16: issuer chargebacks.
+export {
+  approveChargeback,
+  type ChargebackDeps,
+  chargebackView,
+  fileChargeback,
+  getChargeback,
+  listChargebacks,
+  rejectChargeback,
+  requestChargeback,
+  sweepChargebacks,
+} from './chargebacks.ts';
+export { chargebackRoutes } from './chargeback-routes.ts';
 export { IssuingNetworkDriver, type MerchantOpts, networkId, type SignedNetworkMessage } from './network-driver.ts';
 export {
   type IssuerSettlementLine,
@@ -28,6 +40,7 @@ export {
 } from './settlement-report.ts';
 export {
   cardProcessorFromConfig,
+  type ChargebackScript,
   LogCardIssuingProcessor,
   type ProvisionScript,
   SimulatedCardIssuingProcessor,

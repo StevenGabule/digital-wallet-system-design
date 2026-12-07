@@ -60,6 +60,8 @@ const ALL: readonly IdPrefix[] = [
   'crd',
   'iau',
   'ict',
+  // Split 16: issuer chargebacks.
+  'icb',
 ];
 
 describe('newId / isId', () => {

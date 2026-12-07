@@ -294,6 +294,48 @@ export function recipientsFor(e: ConsumedEvent): readonly Recipient[] {
       ];
     }
 
+    // Split 16 (plan D18): the network's answers on a cardholder dispute. Ids and cents only.
+    case 'card.issuer_chargeback.filed': {
+      const amount = cents(p, 'amountCents', e.type);
+      const toWallet = cents(p, 'walletCents', e.type);
+      return [
+        {
+          userId: str(p, 'userId', e.type),
+          kind: 'card_chargeback_credited',
+          urgency: 'normal',
+          title: `Your ${fmtUsd(amount)} dispute was filed with the card network`,
+          body:
+            toWallet > 0
+              ? `${fmtUsd(toWallet)} was credited to your wallet while the merchant responds`
+              : 'It cancels what your wallet still owed for this purchase',
+          data: {
+            chargebackId: str(p, 'chargebackId', e.type),
+            disputeId: str(p, 'disputeId', e.type),
+            txnId: str(p, 'txnId', e.type),
+            amountCents: String(amount),
+          },
+        },
+      ];
+    }
+    case 'card.issuer_chargeback.represented': {
+      const amount = cents(p, 'amountCents', e.type);
+      return [
+        {
+          userId: str(p, 'userId', e.type),
+          kind: 'card_chargeback_represented',
+          urgency: 'normal',
+          title: `The merchant contested your dispute`,
+          body: `The card network returned ${fmtUsd(amount)} to the merchant`,
+          data: {
+            chargebackId: str(p, 'chargebackId', e.type),
+            disputeId: str(p, 'disputeId', e.type),
+            txnId: str(p, 'txnId', e.type),
+            amountCents: String(amount),
+          },
+        },
+      ];
+    }
+
     default:
       return []; // not a notified type — the message is deleted, nothing recorded
   }

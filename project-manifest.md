@@ -13,6 +13,8 @@
 12-hot-accounts
 13-observability-audit
 14-card-issuing
+15-card-settlement
+16-card-chargebacks
 END_MANIFEST -->
 
 # Project Manifest — Digital Wallet (backend/API)
@@ -21,8 +23,9 @@ Source: [`requirements.md`](requirements.md) (transcribed from `index.html`) plu
 2026-07-27 brainstorm. **This manifest is binding.** It locks the stack and the cross-split
 contracts; no split spec and no plan re-litigates §2 or §6.
 
-Scope: backend and API only — the 12 v1 functional requirements plus F13 (card issuing, the first
-v2 extension, split 14). No mobile or web client.
+Scope: backend and API only — the 12 v1 functional requirements plus the v2 card extensions: F13
+(card issuing, split 14), F14 (card settlement, split 15) and F15 (issuer chargebacks, split 16).
+No mobile or web client.
 
 ---
 
@@ -90,6 +93,7 @@ moved out of scope. Where §3 and §9 differ, §9 wins.
 | 13 | `observability-audit` | Correlation-ID propagation across every hop, end-to-end saga tracing, immutable audit store independent of the ledger table, degradation ladder, alarms. Audits splits 01–12 against their claimed requirements. | N8, N5 |
 | 14 | `card-issuing` *(v2)* | Debit cards (virtual and physical) on the wallet balance through an issuer processor: issuing and lifecycle, spending controls, **real-time authorization as 02's hold under the same sorted-lock `SERIALIZABLE` path**, increments, reversals, expiry, clearings that always post (shortfall to `suspense`), refunds, the `card_settlement` singleton. Added 2026-12-06 by promoting part of X3. | F13 |
 | 15 | `card-settlement` *(v2)* | The network's daily issuer settlement report on **11's pipeline as a third rail** (`card_issuing`): exact match on the network's id against 14's posted movements, one settle posting per line (`card_settlement` paid down, `interchange_revenue` credited, the cash to `payout_clearing`), suspense and 11's breaks queue for every disagreement, and a sweep for movements the network never settles. **The cash posted equals the report's declared net.** Added 2026-12-07 by promoting part of X3. | F14 |
+| 16 | `card-chargebacks` *(v2)* | The issuer's side of a card dispute: a **`cardholder` dispute** on 10's lifecycle, an agent's chargeback filed with the network through 14's processor under 10's **four-eyes rules copied into its own table**, linked refunds netted from the claim, the wallet credited at filing (receivable first), the merchant's **representment on 14's webhook** posted as 14 posts a clearing, and both movements settled on 15's report. Added 2026-12-07 by promoting part of X3. | F15 |
 
 ---
 
@@ -112,6 +116,7 @@ moved out of scope. Where §3 and §9 differ, §9 wins.
 
 01 + 02 + 03 + 04 + 06 + 10 + 13 ─▶ 14-card-issuing ─▶ 09 (events)   (v2)
                        02 + 11 + 14 ─▶ 15-card-settlement             (v2)
+                       10 + 14 + 15 ─▶ 16-card-chargebacks ─▶ 09 (events)   (v2)
 ```
 
 Dependency types, per split:
@@ -126,6 +131,7 @@ Dependency types, per split:
 - **13 → 01–12**: patterns. Cross-cutting; deliberately last so it audits what was actually built rather than speculating.
 - **14 → 01, 02, 03, 04, 06, 10, 13** (v2): **API** — 02's holds and postings, 03's gate inside the deciding transaction, 06's gate with a new `action`; **pattern** — 04's webhook signature, `panGuard` and no-PAN walk, 10's freeze rule, 13's route classes, read-only row and coverage map. 09 consumes its events (schema: one `card_purchase` transaction type).
 - **15 → 02, 11, 14** (v2): **API** — 11's ingest pipeline (file and run lifecycle, record dedupe, postings guard, breaks queue), 02's `postEntries` and chart of accounts; **schema** — 14's `card_transactions`, read by the network's own id.
+- **16 → 10, 14, 15** (v2): **API** — 10's `transitionDispute`, `writeAudit` and dispute lock (`@app/cards` → `@app/support-ops`, never the reverse), 14's processor port, webhook and movement postings; **schema** — 15's issuer report gains the representment line and two trailer totals, and 10's `disputes` gains the `cardholder` source. 09 consumes its events (schema: the `card_chargeback` and `card_representment` transaction types).
 
 **06's contract must be settled before 02 is planned.** 02's write path calls a risk gate; it
 ships against an inline allow-all `RiskGate` that 06 replaces. Defining the interface in 02
@@ -149,6 +155,8 @@ and implementing it in 06 keeps 02 buildable without a stub service.
 9. **`14-card-issuing`** (v2) — after 13, so the audit it extends (coverage map, route classes,
    by-construction allow-list) already exists to hold it to account.
 10. **`15-card-settlement`** (v2) — after 14 (it settles 14's movements) and on 11's pipeline.
+11. **`16-card-chargebacks`** (v2) — after 15: it extends 15's report with the representment line
+    and its trailer, posts through 14's movements, and runs on 10's dispute lifecycle.
 
 Group A is the critical path and 02 is the largest split in the project. If anything gets cut
 for time, it is never 02 and never 11 — those two are the pair that proves N1.
@@ -187,8 +195,9 @@ These bind every split. A plan that violates one is wrong, not creative.
   interface leaves room for a model without pretending to have one.
 - **Cross-border/FX, lending/BNPL** (X2, X4) — explicitly out of scope. **Card issuing** moved
   in as F13 (split 14, v2) for debit cards on the wallet balance, and their **network settlement
-  and interchange** as F14 (split 15, v2); the rest of X3 (wallet tokens, 3-D Secure, ATM cash,
-  issuer-filed chargebacks, network fees) stays out.
+  and interchange** as F14 (split 15, v2), and **issuer-filed chargebacks** as F15 (split 16, v2);
+  the rest of X3 (wallet tokens, 3-D Secure, ATM cash, pre-arbitration and arbitration, network
+  fees) stays out.
 - **Mobile / web client** (X8) — QR is a payload contract; there is no scanner here.
 - **A PCI cardholder data environment** — by construction there is nothing to build. That is
   the point of M6.
@@ -220,6 +229,7 @@ These bind every split. A plan that violates one is wrong, not creative.
 
 /deep-plan @14-card-issuing/spec.md           # v2
 /deep-plan @15-card-settlement/spec.md        # v2
+/deep-plan @16-card-chargebacks/spec.md       # v2
 ```
 
 ---

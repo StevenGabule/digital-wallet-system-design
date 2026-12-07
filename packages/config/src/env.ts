@@ -66,6 +66,10 @@ export interface Config {
   readonly cardIssuing: {
     readonly processor: 'log' | 'simulated';
     readonly webhookSecret: string;
+    /** Split 16 (plan D15): days after a capture the network still accepts a chargeback. */
+    readonly chargebackFilingDays: number;
+    /** Split 16: the merchant's representment window, when the processor names none. */
+    readonly representmentWindowDays: number;
   };
   readonly redisUrl: string; // declared here, client built by 12
   readonly openSearchUrl: string; // declared here, client built by 09
@@ -461,6 +465,16 @@ export async function buildConfig(
     );
   }
 
+  // Split 16 (plan D15): a cardholder must be able to dispute for as long as 10 accepts the
+  // dispute, or a dispute opened on day 60 could never be filed with the network.
+  const chargebackFilingDays = int(source, 'CARD_CHARGEBACK_FILING_DAYS', 120, 1);
+  if (draft.support.disputeFilingWindowDays > chargebackFilingDays) {
+    throw new ConfigError(
+      `SUPPORT_DISPUTE_FILING_WINDOW_DAYS (${draft.support.disputeFilingWindowDays}) must not exceed ` +
+        `CARD_CHARGEBACK_FILING_DAYS (${chargebackFilingDays})`,
+    );
+  }
+
   return deepFreeze({
     ...draft,
     rails: {
@@ -479,6 +493,8 @@ export async function buildConfig(
     cardIssuing: {
       processor: oneOf(source, 'CARD_ISSUING_PROCESSOR', ['log', 'simulated'] as const, 'log'),
       webhookSecret: cardIssuingWebhookSecret,
+      chargebackFilingDays,
+      representmentWindowDays: int(source, 'CARD_REPRESENTMENT_WINDOW_DAYS', 30, 1),
     },
     kyc: {
       provider: kycImpl(source, 'KYC_PROVIDER'),

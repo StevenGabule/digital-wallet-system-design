@@ -1,4 +1,6 @@
-/** Split 10 — the support edge: both routers, the sweepers, the chargeback consumer. */
+/** Split 10 — the support edge: both routers, the sweepers, the chargeback consumer. Split 16
+ *  adds the issuer-chargeback routes and their tick. */
+import { cardProcessorFromConfig, chargebackRoutes, sweepChargebacks } from '@app/cards';
 import { disposeConfig, getConfig, initConfig } from '@app/config';
 import { log, newId, runWithContext, startMetricsEmitter } from '@app/core';
 import { closePool } from '@app/db';
@@ -22,7 +24,14 @@ await ensureAuditExportBucket();
 // §6.7: the freeze snapshots what escaped — 05's saga table, injected here.
 registerSagaSnapshot(listActiveSagasForAccount);
 
-const app = buildServer({ routes: supportRoutes() });
+// Split 16 (plan D9): one processor instance, shared by the request, the approval and the re-drive.
+const chargebackDeps = { processor: cardProcessorFromConfig() };
+const app = buildServer({
+  routes: async (fastify) => {
+    await fastify.register(supportRoutes());
+    await fastify.register(chargebackRoutes(chargebackDeps));
+  },
+});
 
 const tick = setInterval(() => {
   void runWithContext({ correlationId: newId('req'), requestId: newId('req') }, async () => {
@@ -31,6 +40,9 @@ const tick = setInterval(() => {
     );
     await sweepDisputeDeadlines().catch((err: unknown) => log.error({ err }, 'deadline sweep failed'));
     await sweepReversalApprovals().catch((err: unknown) => log.error({ err }, 'approval sweep failed'));
+    await sweepChargebacks(new Date(), chargebackDeps).catch((err: unknown) =>
+      log.error({ err }, 'chargeback sweep failed'),
+    );
   });
 }, 5_000);
 tick.unref();

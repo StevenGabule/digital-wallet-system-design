@@ -63,8 +63,11 @@ export interface IssuingRecordRow {
   id: string;
   record_sha256: string;
   rail_reference: string | null;
-  /** outbound = a purchase the platform pays; inbound = a refund the network returns. */
+  /** outbound = a purchase or representment the platform pays; inbound = a refund or
+   *  chargeback the network returns. */
   direction: CashDirection;
+  /** Split 16 (plan D14): with `direction`, the line's kind. */
+  record_type: string;
   gross_amount_cents: string;
   net_amount_cents: string;
 }
@@ -72,8 +75,19 @@ export interface IssuingRecordRow {
 /** The 14 movement a line names: `card_transactions`, by the network's own id. */
 export interface CardMovement {
   id: string;
-  kind: 'capture' | 'force_capture' | 'refund';
+  kind: 'capture' | 'force_capture' | 'refund' | 'chargeback' | 'representment';
   amountCents: number;
+}
+
+/**
+ * Split 16 (plan D14): the movement kinds a line can settle, by (record_type, direction).
+ * 15 told a purchase from a refund by direction alone; a chargeback is inbound like a refund.
+ */
+function settlesKinds(recordType: string, direction: CashDirection): readonly CardMovement['kind'][] {
+  if (recordType === 'settlement') return direction === 'outbound' ? ['capture', 'force_capture'] : ['refund'];
+  if (recordType === 'chargeback' && direction === 'inbound') return ['chargeback'];
+  if (recordType === 'representment' && direction === 'outbound') return ['representment'];
+  return [];
 }
 
 export type IssuingVerdict =
@@ -86,16 +100,17 @@ export type IssuingVerdict =
 
 /**
  * §6.2, pure. `deltaCents` is signed: network − ledger. A purchase line matches a capture or a
- * force capture; a refund line matches a refund. Exact on the id, with no fuzzy pass (plan D5):
- * 14 made the id unique, so anything that does not agree is a break, not a candidate.
+ * force capture; a refund line matches a refund; split 16's chargeback and representment lines
+ * match their own kinds. Exact on the id, with no fuzzy pass (plan D5): 14 made the id unique,
+ * so anything that does not agree is a break, not a candidate.
  */
 export function classifyIssuingLine(
-  line: { direction: CashDirection; grossCents: number; interchangeCents: number },
+  line: { direction: CashDirection; recordType: string; grossCents: number; interchangeCents: number },
   movement: CardMovement | undefined,
   alreadySettled: boolean,
 ): IssuingVerdict {
   if (movement === undefined) return { kind: 'unexplained', reason: 'no_movement' };
-  if ((movement.kind === 'refund') !== (line.direction === 'inbound')) {
+  if (!settlesKinds(line.recordType, line.direction).includes(movement.kind)) {
     return { kind: 'unexplained', reason: 'kind_mismatch' };
   }
   // The network settled this movement before. The cash moved again, and nothing in the
@@ -113,6 +128,8 @@ export function classifyIssuingLine(
 /**
  * §6.3's settle posting, pure. A purchase pays down card_settlement by the LEDGER amount `L`,
  * recognizes interchange `I`, and records `L − I` of cash leaving; a refund is the mirror.
+ * Split 16 §6.6: a representment settles as a purchase (outbound), a chargeback as a refund
+ * (inbound), so the shape follows the direction alone.
  * The interchange leg is omitted at zero (postEntries refuses a zero leg).
  */
 export function issuingSettleLegs(direction: CashDirection, ledgerCents: number, interchangeCents: number): Leg[] {
@@ -190,7 +207,7 @@ async function applyLine(
     alreadySettled = rows.length > 0;
   }
   const verdict = classifyIssuingLine(
-    { direction: rec.direction, grossCents: gross, interchangeCents: interchange },
+    { direction: rec.direction, recordType: rec.record_type, grossCents: gross, interchangeCents: interchange },
     movement,
     alreadySettled,
   );

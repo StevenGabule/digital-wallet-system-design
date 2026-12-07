@@ -15,7 +15,7 @@ export interface AuditRecordInput {
   actorScopes: readonly string[];
   actorIp?: string;
   action: string;
-  subjectKind: 'dispute' | 'reversal_request' | 'freeze' | 'suspense_position' | 'account';
+  subjectKind: 'dispute' | 'reversal_request' | 'freeze' | 'suspense_position' | 'account' | 'card_chargeback';
   subjectId: string;
   before: unknown | null;
   after: unknown | null;
@@ -150,7 +150,8 @@ export async function getBalanceAsOf(
   return { balanceCents: Number(rows[0]?.sum ?? 0), entryCount: Number(rows[0]?.n ?? 0), asOf };
 }
 
-/** M9: "…and when did you learn otherwise" — the discovery timeline off reverses_ref_id. */
+/** M9: "…and when did you learn otherwise" — the discovery timeline off reverses_ref_id,
+ *  and, for a card purchase, off its chargeback (split 16). */
 export async function getCorrectionHistory(refId: string): Promise<
   Array<{
     reversalRefId: string;
@@ -165,14 +166,27 @@ export async function getCorrectionHistory(refId: string): Promise<
     ref_id: string; posted_at: Date; shape: string | null; amount_cents: string | null;
     reason_code: string | null; dispute_id: string | null;
   }>(
-    `SELECT e.ref_id, MIN(e.created_at) AS posted_at,
-            r.shape::text AS shape, r.amount_cents::text AS amount_cents,
-            r.reason_code, r.dispute_id
-       FROM ledger_entries e
-       LEFT JOIN reversal_requests r ON r.executed_ref_id = e.ref_id
-      WHERE e.reverses_ref_id = $1
-      GROUP BY e.ref_id, r.shape, r.amount_cents, r.reason_code, r.dispute_id
-      ORDER BY posted_at`,
+    // Split 16 (plan D11, review P4): a card purchase is corrected by the network, not by
+    // reverses_ref_id, so its chargeback and representment movements join the timeline with
+    // their kind as the shape.
+    `SELECT ref_id, posted_at, shape, amount_cents, reason_code, dispute_id FROM (
+       SELECT e.ref_id, MIN(e.created_at) AS posted_at,
+              r.shape::text AS shape, r.amount_cents::text AS amount_cents,
+              r.reason_code, r.dispute_id
+         FROM ledger_entries e
+         LEFT JOIN reversal_requests r ON r.executed_ref_id = e.ref_id
+        WHERE e.reverses_ref_id = $1
+        GROUP BY e.ref_id, r.shape, r.amount_cents, r.reason_code, r.dispute_id
+       UNION ALL
+       SELECT m.ref_id, m.created_at AS posted_at,
+              m.kind AS shape, m.amount_cents::text AS amount_cents,
+              cb.reason AS reason_code, cb.dispute_id
+         FROM card_transactions cap
+         JOIN card_chargebacks cb ON cb.capture_txn_id = cap.id
+         JOIN card_transactions m ON m.id IN (cb.chargeback_card_txn_id, cb.representment_card_txn_id)
+        WHERE cap.ref_id = $1
+     ) t
+     ORDER BY posted_at, ref_id`,
     [refId],
   );
   return rows.map((r) => ({

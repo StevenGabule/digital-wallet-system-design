@@ -44,6 +44,7 @@ payload contract, not a scanner.
 | **F12** | Support tooling to dispute a transaction, freeze an account, or reverse/refund a payment. | 10 |
 | **F13** | *(v2, promoted from X3 on 2026-12-06.)* Spend the wallet balance with a platform-issued debit card, virtual or physical: real-time authorization against the balance, spending controls, card freeze and cancel, and every clearing and refund the network sends posted to the ledger. | 14 |
 | **F14** | *(v2, promoted from X3 on 2026-12-07.)* Settle card spend with the card network: ingest its daily settlement report, match every line to the posted card movement, pay the network exactly what it cleared, recognize the interchange the platform earns as issuer, and send every disagreement to finance-ops. | 15 |
+| **F15** | *(v2, promoted from X3 on 2026-12-07.)* Let a cardholder dispute a card purchase and have the platform, as issuer, file the chargeback with the network: four-eyes approval above a threshold, linked refunds netted from the claim, the wallet credited at filing, the merchant's representment posted and resolved by amount, and both movements settled through F14's report. | 16 |
 
 ---
 
@@ -165,7 +166,7 @@ source, `mer_*` merchant, `dsp_*` dispute. Amounts are **integer cents**, always
 | `GET /v1/funding-sources` | List linked sources — **token references and last4 only**. | F2 |
 | `POST /webhooks/ach-settlement` | Bank partner: a pulled/pushed ACH transfer cleared, failed, or was returned. | F4, F5 |
 | `POST /webhooks/card-network` | Card processor: authorization, settlement, or chargeback. | F4, F12 |
-| `POST /webhooks/card-issuing` | Issuer processor (v2): authorization decisions, reversals, clearings and refunds for cards **we issued** — its own secret. | F13 |
+| `POST /webhooks/card-issuing` | Issuer processor (v2): authorization decisions, reversals, clearings, refunds and representments for cards **we issued** — its own secret. | F13, F15 |
 
 Webhook handlers are **idempotent on the provider's own event ID** and **verify a signature
 header before touching the ledger**. An unauthenticated endpoint that can trigger a ledger
@@ -176,7 +177,7 @@ write is not a webhook; it is an open door.
 Defined in full by their owning splits, listed here so the whole API is visible in one
 place: onboarding and KYC (03), money requests and bill splits (08), statement export (09),
 merchant onboarding, checkout sessions and payouts (07), disputes, freezes, reversals and
-support-agent actions (10), reconciliation break queue (11).
+support-agent actions (10), reconciliation break queue (11), issuer chargebacks (16).
 
 ### 5.4 Read-path consistency contract
 
@@ -477,7 +478,7 @@ first.
 |---|---|---|
 | **X1** | Cryptocurrency or blockchain custody | Fiat-only custodial wallet. |
 | **X2** | Consumer lending, credit lines, BNPL | A separate product built *on top of* this ledger, not inside it. |
-| **X3** | Card issuing beyond debit cards on the wallet balance and their settlement: wallet tokens (Apple/Google Pay), 3-D Secure, ATM cash, issuer-filed chargebacks, network fees and assessments | Debit cards on the wallet balance moved in as **F13** (split 14, v2) on 2026-12-06, and network settlement with interchange as **F14** (split 15, v2) on 2026-12-07; the rest stays a later extension. |
+| **X3** | Card issuing beyond debit cards on the wallet balance, their settlement and issuer chargebacks: wallet tokens (Apple/Google Pay), 3-D Secure, ATM cash, pre-arbitration and arbitration, network fees and assessments | Debit cards on the wallet balance moved in as **F13** (split 14, v2) on 2026-12-06, network settlement with interchange as **F14** (split 15, v2) on 2026-12-07, and issuer-filed chargebacks with the merchant's representment as **F15** (split 16, v2) on 2026-12-07; the rest stays a later extension. |
 | **X4** | Cross-border transfers and FX | Single-currency USD for v1. |
 | **X5** | Merchant point-of-sale hardware or inventory software | This system is the rail a merchant integrates with, not their register. |
 | **X6** | ML-based async fraud scoring | Start on rules; earn the training data first (M5). |

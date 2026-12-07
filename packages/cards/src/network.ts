@@ -23,20 +23,26 @@ import {
   assessWithDeadline,
   InsufficientFundsError,
   placeHold,
-  postEntries,
   releaseHold,
   RiskUnavailableError,
-  type Leg,
   type RiskGate,
 } from '@app/ledger';
 import { enqueueEvent } from '@app/outbox';
+import { lockDispute, transitionDispute } from '@app/support-ops';
 import { containsLuhnValidPan, findPanPath, type RailClock, SystemRailClock, verifyRailSignature } from '@app/rails';
+import {
+  CARD_SETTLEMENT,
+  type NetworkMovement,
+  postNetworkCredit,
+  postNetworkDebit,
+  recordShortfall,
+  walletFacts,
+} from './movements.ts';
 import { AUTH_COLUMNS, type AuthorizationRow, CARD_COLUMNS, type CardRow, lockCard } from './repo.ts';
 import {
   cardStateDecline,
   controlsDecline,
   dailyLimitDecline,
-  splitClearing,
   validateAmount,
 } from './rules.ts';
 import {
@@ -49,12 +55,11 @@ import {
   type NetworkMessage,
   type NetworkResponse,
   type RefundMessage,
+  type RepresentmentMessage,
   type ReversalMessage,
   SystemReadOnlyForCardsError,
 } from './types.ts';
 
-export const CARD_SETTLEMENT = 'acc_card_settlement_usd';
-export const SUSPENSE = 'acc_suspense_usd';
 const MAX_BODY_BYTES = 64 * 1024;
 /** A clearing or refund amount above this is a malformed message, not money. */
 const MAX_POSTING_CENTS = 100_000_000;
@@ -170,6 +175,22 @@ export function parseNetworkMessage(o: Record<string, unknown>): NetworkMessage 
         ...merchant(o),
       };
     }
+    case 'chargeback.representment': {
+      const reasonCode = o.reasonCode;
+      if (typeof reasonCode !== 'string' || !/^[a-z0-9._]{1,32}$/.test(reasonCode)) {
+        throw malformed('reasonCode must be a short code');
+      }
+      return {
+        eventId,
+        type: 'chargeback.representment',
+        cardToken,
+        networkCaseId: idField(o, 'networkCaseId'),
+        disputedNetworkTxnId: idField(o, 'disputedNetworkTxnId'),
+        networkTxnId: idField(o, 'networkTxnId'),
+        amountCents: postingAmount(o),
+        reasonCode,
+      };
+    }
     default:
       throw malformed('unknown message type');
   }
@@ -237,6 +258,8 @@ export async function receiveNetworkMessage(
       return handleClearing(message, digest);
     case 'refund':
       return handleRefund(message, digest);
+    case 'chargeback.representment':
+      return handleRepresentment(message, digest);
   }
 }
 
@@ -302,30 +325,6 @@ async function lockAuthorization(tx: Tx, cardId: string, networkAuthId: string):
     [cardId, networkAuthId],
   );
   return rows[0];
-}
-
-interface WalletFacts {
-  status: 'active' | 'frozen' | 'closed';
-  availableCents: bigint;
-}
-
-/**
- * A PLAIN read — never `FOR UPDATE` here. Locking the wallet ahead of `postEntries` would take
- * it out of sorted order against a concurrent refund (card_settlement < wallet). If the row
- * changes after this snapshot, postEntries' own lock raises 40001 and the whole decision
- * re-runs on fresh numbers.
- */
-async function walletFacts(tx: Tx, walletId: string): Promise<WalletFacts> {
-  const { rows } = await tx.query<{ status: WalletFacts['status']; balance_cents: string; pending_cents: string }>(
-    `SELECT status, balance_cents::text AS balance_cents, pending_cents::text AS pending_cents
-       FROM accounts WHERE id = $1`,
-    [walletId],
-  );
-  const r = rows[0];
-  if (r === undefined) throw new Error(`card wallet ${walletId} does not exist`);
-  const balance = BigInt(r.balance_cents);
-  const pending = BigInt(r.pending_cents);
-  return { status: r.status, availableCents: balance + (pending < 0n ? pending : 0n) };
 }
 
 async function degraded(tx: Tx): Promise<boolean> {
@@ -825,7 +824,7 @@ function unknownCard(): AppError {
 }
 
 /** Translate 13's database guard (55006) into the deferral it means, for the race past §6.6's check. */
-async function asObligation<T>(fn: () => Promise<T>): Promise<T> {
+export async function asObligation<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (e) {
@@ -858,7 +857,31 @@ async function handleClearing(m: ClearingMessage, digest: Buffer): Promise<Netwo
         const open = auth !== undefined && auth.status === 'approved' && auth.hold_id !== null;
         if (open) await releaseHold(tx, auth.hold_id as string, 'card_clearing');
 
-        const posted = await postCardPurchase(tx, card, m, open ? auth : undefined, auth?.id ?? null);
+        const linkedAuthId = auth?.id ?? null;
+        const posted = await postNetworkDebit(tx, card, open ? 'capture' : 'force_capture', {
+          ...merchantOf(m),
+          networkTxnId: m.clearingId,
+          amountCents: m.amountCents,
+          authorizationId: linkedAuthId,
+        });
+        // Here, not in the shared posting: 16's representment reuses it and is not a purchase.
+        await enqueueEvent(tx, {
+          type: 'card.purchase.captured',
+          aggregateId: posted.id,
+          payload: {
+            txnId: posted.txnId,
+            refId: posted.refId,
+            cardTransactionId: posted.id,
+            cardId: card.id,
+            userId: card.user_id,
+            authorizationId: linkedAuthId,
+            amountCents: m.amountCents,
+            suspenseCents: posted.suspenseCents,
+            merchantName: m.merchantName,
+            forced: !open,
+          },
+        });
+        await recordShortfall(tx, card, posted);
 
         if (open) {
           const captured = Number(auth.captured_cents) + m.amountCents;
@@ -887,7 +910,7 @@ async function handleClearing(m: ClearingMessage, digest: Buffer): Promise<Netwo
           type: m.type,
           received: true,
           outcome: open ? 'captured' : 'force_captured',
-          cardTransactionId: posted,
+          cardTransactionId: posted.id,
         });
       },
       { isolation: 'serializable' },
@@ -895,84 +918,8 @@ async function handleClearing(m: ClearingMessage, digest: Buffer): Promise<Netwo
   );
 }
 
-/**
- * §6.5's posting: the wallet pays what it can, suspense fronts the rest, card_settlement is
- * owed the whole amount. One header, one card_transactions row, under a fresh ref_id that
- * carries ONLY these settled legs — which is what makes 09's family sum exact (plan D9).
- */
-async function postCardPurchase(
-  tx: Tx,
-  card: CardRow,
-  m: ClearingMessage,
-  openAuth: AuthorizationRow | undefined,
-  linkedAuthId: string | null,
-): Promise<string> {
-  const wallet = await walletFacts(tx, card.wallet_account_id);
-  const split = splitClearing(m.amountCents, wallet);
-  const refId = newId('ref');
-  const legs: Leg[] = [];
-  if (split.walletCents > 0) {
-    legs.push({ accountId: card.wallet_account_id, direction: 'debit', amountCents: Money.fromCents(split.walletCents) });
-  }
-  if (split.suspenseCents > 0) {
-    legs.push({ accountId: SUSPENSE, direction: 'debit', amountCents: Money.fromCents(split.suspenseCents) });
-  }
-  legs.push({ accountId: CARD_SETTLEMENT, direction: 'credit', amountCents: Money.fromCents(m.amountCents) });
-  await postEntries(tx, { refId, legs });
-
-  const txnId = newId('txn');
-  await tx.query(
-    `INSERT INTO transactions (id, type, status, initiator_id, counterparty_id, amount_cents, currency, ref_id, note)
-     VALUES ($1, 'card_purchase', 'completed', $2, NULL, $3, 'USD', $4, $5)`,
-    [txnId, card.user_id, m.amountCents, refId, m.merchantName],
-  );
-  const id = newId('ict');
-  await tx.query(
-    `INSERT INTO card_transactions
-       (id, card_id, user_id, authorization_id, kind, network_txn_id, amount_cents, wallet_cents,
-        suspense_cents, txn_id, ref_id, merchant_name, merchant_mcc)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-    [
-      id,
-      card.id,
-      card.user_id,
-      linkedAuthId,
-      openAuth !== undefined ? 'capture' : 'force_capture',
-      m.clearingId,
-      m.amountCents,
-      split.walletCents,
-      split.suspenseCents,
-      txnId,
-      refId,
-      m.merchantName,
-      m.merchantMcc,
-    ],
-  );
-  await enqueueEvent(tx, {
-    type: 'card.purchase.captured',
-    aggregateId: id,
-    payload: {
-      txnId,
-      refId,
-      cardTransactionId: id,
-      cardId: card.id,
-      userId: card.user_id,
-      authorizationId: linkedAuthId,
-      amountCents: m.amountCents,
-      suspenseCents: split.suspenseCents,
-      merchantName: m.merchantName,
-      forced: openAuth === undefined,
-    },
-  });
-  if (split.suspenseCents > 0) {
-    // A receivable operations must collect: the network was paid, the wallet could not cover it.
-    await enqueueEvent(tx, {
-      type: 'card.shortfall.recorded',
-      aggregateId: id,
-      payload: { txnId, refId, cardId: card.id, userId: card.user_id, amountCents: split.suspenseCents },
-    });
-  }
-  return id;
+function merchantOf(m: { merchantName: string; merchantMcc: string }): Pick<NetworkMovement, 'merchantName' | 'merchantMcc'> {
+  return { merchantName: m.merchantName, merchantMcc: m.merchantMcc };
 }
 
 // ── §6.5 refund ───────────────────────────────────────────────────────────────────────────
@@ -995,25 +942,6 @@ async function handleRefund(m: RefundMessage, digest: Buffer): Promise<NetworkRe
         }
         await deferIfDegraded(tx);
 
-        // A frozen wallet still takes credits (10's freeze blocks plain debits only); a closed
-        // one takes nothing, so the money waits in suspense for operations to pay out.
-        const wallet = await walletFacts(tx, card.wallet_account_id);
-        const toWallet = wallet.status !== 'closed';
-        const refId = newId('ref');
-        const amount = Money.fromCents(m.amountCents);
-        await postEntries(tx, {
-          refId,
-          legs: [
-            { accountId: CARD_SETTLEMENT, direction: 'debit', amountCents: amount },
-            { accountId: toWallet ? card.wallet_account_id : SUSPENSE, direction: 'credit', amountCents: amount },
-          ],
-        });
-        const txnId = newId('txn');
-        await tx.query(
-          `INSERT INTO transactions (id, type, status, initiator_id, counterparty_id, amount_cents, currency, ref_id, note)
-           VALUES ($1, 'refund', 'completed', $2, NULL, $3, 'USD', $4, $5)`,
-          [txnId, card.user_id, m.amountCents, refId, m.merchantName],
-        );
         let linkedAuthId: string | null = null;
         if (m.authorizationId != null) {
           const { rows } = await tx.query<{ id: string }>(
@@ -1022,33 +950,19 @@ async function handleRefund(m: RefundMessage, digest: Buffer): Promise<NetworkRe
           );
           linkedAuthId = rows[0]?.id ?? null;
         }
-        const id = newId('ict');
-        await tx.query(
-          `INSERT INTO card_transactions
-             (id, card_id, user_id, authorization_id, kind, network_txn_id, amount_cents, wallet_cents,
-              suspense_cents, txn_id, ref_id, merchant_name, merchant_mcc)
-           VALUES ($1, $2, $3, $4, 'refund', $5, $6, $7, $8, $9, $10, $11, $12)`,
-          [
-            id,
-            card.id,
-            card.user_id,
-            linkedAuthId,
-            m.refundId,
-            m.amountCents,
-            toWallet ? m.amountCents : 0,
-            toWallet ? 0 : m.amountCents,
-            txnId,
-            refId,
-            m.merchantName,
-            m.merchantMcc,
-          ],
-        );
+        const posted = await postNetworkCredit(tx, card, 'refund', {
+          ...merchantOf(m),
+          networkTxnId: m.refundId,
+          amountCents: m.amountCents,
+          authorizationId: linkedAuthId,
+        });
+        const id = posted.id;
         await enqueueEvent(tx, {
-          type: toWallet ? 'card.refund.posted' : 'card.refund.unapplied',
+          type: posted.unappliedCents > 0 ? 'card.refund.unapplied' : 'card.refund.posted',
           aggregateId: id,
           payload: {
-            txnId,
-            refId,
+            txnId: posted.txnId,
+            refId: posted.refId,
             cardTransactionId: id,
             cardId: card.id,
             userId: card.user_id,
@@ -1056,7 +970,176 @@ async function handleRefund(m: RefundMessage, digest: Buffer): Promise<NetworkRe
             merchantName: m.merchantName,
           },
         });
+        if (linkedAuthId !== null) await reportRefundAfterFiling(tx, linkedAuthId, id, m.amountCents);
         return settleOutcome(tx, m.eventId, { type: m.type, received: true, outcome: 'refunded', cardTransactionId: id });
+      },
+      { isolation: 'serializable' },
+    ),
+  );
+}
+
+/**
+ * Split 16 §6.3: a refund linked to an authorization whose purchase already has a live
+ * chargeback. The cardholder may now be credited twice until the merchant represents with
+ * "credit issued"; operations watches this event. A plain read is race-safe because this
+ * handler and the chargeback request are both SERIALIZABLE: if each misses the other, they
+ * form a read-write cycle and Postgres aborts one, whose retry sees the other.
+ */
+async function reportRefundAfterFiling(
+  tx: Tx,
+  authorizationId: string,
+  refundCardTxnId: string,
+  amountCents: number,
+): Promise<void> {
+  const { rows } = await tx.query<{ id: string; dispute_id: string }>(
+    `SELECT cb.id, cb.dispute_id
+       FROM card_chargebacks cb
+       JOIN card_transactions c ON c.id = cb.capture_txn_id
+      WHERE c.authorization_id = $1
+        AND cb.status IN ('pending_approval', 'approved', 'filed', 'represented')
+      ORDER BY cb.id`,
+    [authorizationId],
+  );
+  for (const cb of rows) {
+    await enqueueEvent(tx, {
+      type: 'card.issuer_chargeback.refund_after_filing',
+      aggregateId: cb.id,
+      payload: { chargebackId: cb.id, disputeId: cb.dispute_id, refundCardTxnId, authorizationId, amountCents },
+    });
+  }
+}
+
+// ── split 16 §6.5: the merchant's representment ──────────────────────────────────────────
+
+interface ChargebackLockRow {
+  id: string;
+  dispute_id: string;
+  capture_txn_id: string;
+  card_id: string;
+  amount_cents: string;
+  status: string;
+  representment_card_txn_id: string | null;
+}
+
+interface CaptureRow {
+  id: string;
+  network_txn_id: string;
+  merchant_name: string;
+  merchant_mcc: string;
+}
+
+/**
+ * 16 §6.5's table, shaped like 14's other obligations (plan D12): claim the event, run the
+ * duplicate checks, and only then defer in degraded mode, so a duplicate or an ignored message
+ * is answered in every mode. Lock order: dispute → chargeback → capture → accounts.
+ */
+async function handleRepresentment(m: RepresentmentMessage, digest: Buffer): Promise<NetworkResponse> {
+  return asObligation(() =>
+    withTransaction(
+      async (tx) => {
+        const card = await cardByToken(tx, m.cardToken);
+        if (card === undefined) throw unknownCard();
+        if (!(await claimEvent(tx, m, digest, card.id))) return alreadyAnswered(tx, m, digest);
+        const answer = (outcome: 'represented' | 'duplicate_representment' | 'ignored', id: string | null) =>
+          settleOutcome(tx, m.eventId, { type: m.type, received: true, outcome, cardTransactionId: id });
+
+        const existing = await postedAlready(tx, m.networkTxnId);
+        if (existing !== null) return answer('duplicate_representment', existing);
+
+        // A plain read for the dispute id, then the locks in order (plan D9's rule).
+        const { rows: found } = await tx.query<{ id: string; dispute_id: string }>(
+          `SELECT id, dispute_id FROM card_chargebacks WHERE network_case_id = $1`,
+          [m.networkCaseId],
+        );
+        const known = found[0];
+        if (known === undefined) {
+          const { rows: filing } = await tx.query(
+            `SELECT 1 FROM card_chargebacks cb JOIN card_transactions c ON c.id = cb.capture_txn_id
+              WHERE c.network_txn_id = $1 AND c.card_id = $2 AND cb.status = 'approved'`,
+            [m.disputedNetworkTxnId, card.id],
+          );
+          if (filing.length > 0) {
+            // The network answered before tx2 committed. Throwing rolls the claim back, so the
+            // processor's redelivery is handled afresh once the re-drive has filed.
+            throw new AppError({
+              code: 'chargeback_filing_in_progress',
+              httpStatus: 503,
+              message: 'the chargeback is still being filed; redeliver later',
+            });
+          }
+          log.warn({ reasonCode: 'representment_unknown_case' }, 'representment for no known chargeback ignored');
+          return answer('ignored', null);
+        }
+
+        const dispute = await lockDispute(tx, known.dispute_id);
+        const { rows: locked } = await tx.query<ChargebackLockRow>(
+          `SELECT id, dispute_id, capture_txn_id, card_id, amount_cents::text AS amount_cents, status,
+                  representment_card_txn_id
+             FROM card_chargebacks WHERE id = $1 FOR UPDATE`,
+          [known.id],
+        );
+        const cb = locked[0];
+        if (cb === undefined) throw new Error('card chargeback vanished under its dispute lock');
+        if (cb.status === 'represented') return answer('duplicate_representment', cb.representment_card_txn_id);
+        if (cb.status !== 'filed') throw new Error(`chargeback ${cb.id} has a case id but is ${cb.status}`);
+        const { rows: captures } = await tx.query<CaptureRow>(
+          `SELECT id, network_txn_id, merchant_name, merchant_mcc FROM card_transactions WHERE id = $1 FOR NO KEY UPDATE`,
+          [cb.capture_txn_id],
+        );
+        const capture = captures[0];
+        if (capture === undefined) throw new Error(`capture ${cb.capture_txn_id} vanished`);
+        if (cb.card_id !== card.id || capture.network_txn_id !== m.disputedNetworkTxnId) {
+          // The case names another purchase: a processor defect. 422 escalates it there.
+          throw new AppError({
+            code: 'representment_mismatch',
+            httpStatus: 422,
+            message: 'the case does not belong to this card and purchase',
+          });
+        }
+
+        await deferIfDegraded(tx);
+
+        const posted = await postNetworkDebit(tx, card, 'representment', {
+          networkTxnId: m.networkTxnId,
+          amountCents: m.amountCents,
+          merchantName: capture.merchant_name,
+          merchantMcc: capture.merchant_mcc,
+          authorizationId: null,
+        });
+        await tx.query(
+          `UPDATE card_chargebacks SET status = 'represented', representment_card_txn_id = $2, updated_at = now()
+            WHERE id = $1`,
+          [cb.id, posted.id],
+        );
+        const claimed = Number(cb.amount_cents);
+        // A late representment (the sweeper already resolved the dispute) is posted anyway: the
+        // network has taken the money. The dispute stays where it is.
+        const late = dispute.status !== 'evidence_submitted';
+        if (!late) {
+          const full = m.amountCents >= claimed;
+          await transitionDispute(tx, { kind: 'system', serviceId: 'cards:network' }, dispute.id, full ? 'won' : 'lost', {
+            reasonCode: 'representment_received',
+            resolution: full ? 'network_reversed' : 'reversed_partial',
+          });
+        }
+        await enqueueEvent(tx, {
+          type: 'card.issuer_chargeback.represented',
+          aggregateId: cb.id,
+          payload: {
+            chargebackId: cb.id,
+            disputeId: cb.dispute_id,
+            txnId: posted.txnId,
+            refId: posted.refId,
+            userId: card.user_id,
+            cardId: card.id,
+            amountCents: m.amountCents,
+            suspenseCents: posted.suspenseCents,
+            late,
+            exceedsChargeback: m.amountCents > claimed,
+          },
+        });
+        await recordShortfall(tx, card, posted);
+        return answer('represented', posted.id);
       },
       { isolation: 'serializable' },
     ),

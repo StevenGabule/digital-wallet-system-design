@@ -1,6 +1,6 @@
 /** Split 10 §6.6 — the dispute transition table, verbatim, as data. */
 
-export type DisputeSource = 'customer' | 'network';
+export type DisputeSource = 'customer' | 'network' | 'cardholder'; // split 16: cardholder
 export type DisputeStatus =
   | 'open' | 'under_review' | 'evidence_submitted' | 'won' | 'lost' | 'closed';
 export type DisputeResolution =
@@ -28,6 +28,13 @@ export const TRANSITIONS: readonly TransitionRule[] = [
   { from: 'open', to: 'lost', actor: 'system', source: 'network' }, // deadline
   { from: 'under_review', to: 'lost', actor: 'system', source: 'network' },
   { from: 'evidence_submitted', to: 'lost', actor: 'system', source: 'network' },
+  // Split 16 §6.2: a cardholder disputing a card purchase. Only a filing reaches
+  // evidence_submitted (system), so 10's generic agent route cannot fake one.
+  { from: 'open', to: 'closed', actor: 'user', source: 'cardholder' }, // withdraw
+  { from: 'under_review', to: 'won', actor: 'agent', source: 'cardholder' }, // denied
+  { from: 'under_review', to: 'evidence_submitted', actor: 'system', source: 'cardholder' }, // filed
+  { from: 'evidence_submitted', to: 'won', actor: 'system', source: 'cardholder' }, // R = A
+  { from: 'evidence_submitted', to: 'lost', actor: 'system', source: 'cardholder' }, // R < A, or the window
   { from: 'won', to: 'closed', actor: 'system' },
   { from: 'lost', to: 'closed', actor: 'system' },
 ];
