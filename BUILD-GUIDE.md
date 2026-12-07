@@ -85,7 +85,7 @@ running natively on your machine will not collide:
 npm run db:migrate
 ```
 
-Applies `infra/migrations/0001` through `0031` in order. These are **plain SQL files**, not an
+Applies `infra/migrations/0001` through `0034` in order. These are **plain SQL files**, not an
 ORM's generated output — the ledger's core mechanism is fixed-order `SELECT … FOR UPDATE`
 under `SERIALIZABLE`, and hiding that behind an ORM escape hatch would obscure the one part
 that must stay legible.
@@ -116,7 +116,7 @@ npm run verify
 ```
 
 The full gate: typecheck → lint → smoke → the entire test suite → coverage audit. Expect
-**149 test files, 1401 tests**, and an exit code of `0`.
+**159 test files, 1481 tests**, and an exit code of `0`.
 
 This takes a few minutes. The integration tests run against the live Compose stack — there
 are no mocks for infrastructure anywhere in this project. A test that passes here passes
@@ -130,7 +130,7 @@ against real Postgres semantics, real SQS delivery behavior, and real LocalStack
 # The stack is healthy
 docker compose -f infra/compose.yaml ps
 
-# The schema is at 31 migrations
+# The schema is at 34 migrations
 docker exec wallet-postgres-1 psql -U wallet -d wallet -c \
   "SELECT count(*) FROM schema_migrations"
 
@@ -173,6 +173,7 @@ groups can genuinely be worked concurrently.
 
 01 + 02 + 03 + 04 + 06 + 10 + 13 ─▶ 14-card-issuing        (v2)
                     02 + 11 + 14 ─▶ 15-card-settlement     (v2)
+                    10 + 14 + 15 ─▶ 16-card-chargebacks    (v2)
 ```
 
 | # | Split | The one idea it teaches |
@@ -192,6 +193,7 @@ groups can genuinely be worked concurrently.
 | **13** | `observability-audit` | Correlation IDs across every hop, an immutable audit store *independent of* the ledger table, a degradation ladder enforced twice, and a coverage audit that fails the build. |
 | **14** | `card-issuing` *(v2)* | A card authorization is a decision made in milliseconds, then honoured for days: a hold placed under the wallet's own sorted lock, and clearings treated as obligations that always post — a shortfall goes to `suspense`, never to a decline. |
 | **15** | `card-settlement` *(v2)* | Proving the network paid what the ledger says. A third rail on split 11's pipeline, matched on `network_txn_id`: each line settles `card_settlement` into `payout_clearing` with interchange booked as revenue, and any gap parks in suspense, so a file's cash legs always equal its declared net. |
+| **16** | `card-chargebacks` *(v2)* | A network call that cannot sit inside a transaction. The chargeback is filed through the processor between two transactions, so `approved` is a durable state that a tick re-drives under the same idempotency key until the posting lands exactly once. The amount is capped by what the merchant already refunded, and the reversal is a new network movement, never an edit. |
 
 ---
 
