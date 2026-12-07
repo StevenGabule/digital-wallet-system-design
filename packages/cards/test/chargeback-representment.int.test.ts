@@ -123,13 +123,36 @@ describe('§6.5 the representment posting', () => {
     expect(await events(db, 'card.shortfall.recorded')).toEqual([expect.objectContaining({ amountCents: 2_000 })]);
   });
 
-  it('R > A is posted as sent and flagged', async () => {
+  it('R > A: card_settlement takes all of R, the wallet at most A, suspense the excess; flagged', async () => {
     const f = await filed(10_000, 2_000, 1_000);
-    receipt(await deliver(await represent(f, 1_500)));
+    const r = receipt(await deliver(await represent(f, 1_500)));
+    // The wallet could cover all 1,500, but it never repays more than the 1,000 it got back.
+    expect(await legsOf(db, r.cardTransactionId as string)).toEqual(
+      sortLegs([
+        [f.holder.walletId, 'debit', 1_000],
+        [SUSPENSE, 'debit', 500],
+        [CARD_SETTLEMENT, 'credit', 1_500],
+      ]),
+    );
     expect(await events(db, 'card.issuer_chargeback.represented')).toEqual([
-      expect.objectContaining({ amountCents: 1_500, exceedsChargeback: true }),
+      expect.objectContaining({ amountCents: 1_500, suspenseCents: 500, exceedsChargeback: true, excessCents: 500 }),
     ]);
+    expect(await events(db, 'card.shortfall.recorded')).toEqual([expect.objectContaining({ amountCents: 500 })]);
     expect(await disputeRow(db, f.disputeId)).toMatchObject({ resolution: 'network_reversed' });
+  });
+
+  it('R ≤ A is unchanged by the cap: the wallet pays all of R it can', async () => {
+    const f = await filed(10_000, 2_000, 1_000);
+    const r = receipt(await deliver(await represent(f, 1_000)));
+    expect(await legsOf(db, r.cardTransactionId as string)).toEqual(
+      sortLegs([
+        [f.holder.walletId, 'debit', 1_000],
+        [CARD_SETTLEMENT, 'credit', 1_000],
+      ]),
+    );
+    expect(await events(db, 'card.issuer_chargeback.represented')).toEqual([
+      expect.objectContaining({ exceedsChargeback: false, excessCents: 0 }),
+    ]);
   });
 });
 

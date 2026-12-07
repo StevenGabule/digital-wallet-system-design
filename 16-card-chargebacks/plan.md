@@ -425,3 +425,15 @@ stand-alone fix of spec §6.7, ahead of this split. This split therefore does no
 
 **V9 — the manifest block lists 15 as well.** `project-manifest.md`'s `SPLIT_MANIFEST` comment
 stopped at 14: 15 never added itself. D21 adds both 15 and 16.
+
+**V10 — a representment over the chargeback no longer debits the wallet beyond `A` (security
+review of the merged split, medium).**
+- **Finding:** spec §6.5 posted `R > A` as sent through 14's debit, so a wallet that could cover
+  `R` repaid more than the chargeback had credited it.
+- **Fix, agreed with the spec owner (09):** `postNetworkDebit` takes an optional `walletCapCents`,
+  and the representment passes `A`. `card_settlement` still takes all of `R`; the excess goes to
+  suspense with 14's shortfall event, and the represented event carries `excessCents`. Spec §6.5
+  and §7 say so. A representment test pins the legs, and the property test checks that no
+  representment's wallet leg exceeds its chargeback.
+- **The same review's high finding** (10's reversal path accepts card movements, so a purchase could
+  be both charged back and reversed) is D7, which ships in 09's `fix/card-reversal-guard` (V7).

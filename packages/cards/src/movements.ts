@@ -78,24 +78,30 @@ const HEADER_TYPE = {
 /**
  * 14 §6.5's debit, which 16 §6.5 reuses for a representment: the wallet pays what it can,
  * suspense fronts the rest, card_settlement is owed the whole amount.
+ *
+ * `walletCapCents` bounds the wallet's share (16 §6.5: a representment never takes back more than
+ * the chargeback credited). Whatever the cap leaves goes to suspense with the rest.
  */
 export async function postNetworkDebit(
   tx: Tx,
   card: MovementCard,
   kind: DebitKind,
   mv: NetworkMovement,
+  opts: { walletCapCents?: number } = {},
 ): Promise<PostedMovement> {
   const wallet = await walletFacts(tx, card.wallet_account_id);
-  const split = splitClearing(mv.amountCents, wallet);
+  const walletable = opts.walletCapCents === undefined ? mv.amountCents : Math.min(mv.amountCents, opts.walletCapCents);
+  const walletCents = splitClearing(walletable, wallet).walletCents;
+  const suspenseCents = mv.amountCents - walletCents;
   const legs: Leg[] = [];
-  if (split.walletCents > 0) {
-    legs.push({ accountId: card.wallet_account_id, direction: 'debit', amountCents: Money.fromCents(split.walletCents) });
+  if (walletCents > 0) {
+    legs.push({ accountId: card.wallet_account_id, direction: 'debit', amountCents: Money.fromCents(walletCents) });
   }
-  if (split.suspenseCents > 0) {
-    legs.push({ accountId: SUSPENSE, direction: 'debit', amountCents: Money.fromCents(split.suspenseCents) });
+  if (suspenseCents > 0) {
+    legs.push({ accountId: SUSPENSE, direction: 'debit', amountCents: Money.fromCents(suspenseCents) });
   }
   legs.push({ accountId: CARD_SETTLEMENT, direction: 'credit', amountCents: Money.fromCents(mv.amountCents) });
-  return writeMovement(tx, card, kind, mv, legs, split.walletCents, split.suspenseCents);
+  return writeMovement(tx, card, kind, mv, legs, walletCents, suspenseCents);
 }
 
 /**

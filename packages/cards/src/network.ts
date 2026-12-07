@@ -1099,19 +1099,28 @@ async function handleRepresentment(m: RepresentmentMessage, digest: Buffer): Pro
 
         await deferIfDegraded(tx);
 
-        const posted = await postNetworkDebit(tx, card, 'representment', {
-          networkTxnId: m.networkTxnId,
-          amountCents: m.amountCents,
-          merchantName: capture.merchant_name,
-          merchantMcc: capture.merchant_mcc,
-          authorizationId: null,
-        });
+        // The network is authoritative over what it moved: card_settlement takes all of R. The
+        // cardholder never repays more than the chargeback credited, so the wallet's share is
+        // capped at A and any excess R − A goes to suspense for operations (§6.5).
+        const claimed = Number(cb.amount_cents);
+        const posted = await postNetworkDebit(
+          tx,
+          card,
+          'representment',
+          {
+            networkTxnId: m.networkTxnId,
+            amountCents: m.amountCents,
+            merchantName: capture.merchant_name,
+            merchantMcc: capture.merchant_mcc,
+            authorizationId: null,
+          },
+          { walletCapCents: claimed },
+        );
         await tx.query(
           `UPDATE card_chargebacks SET status = 'represented', representment_card_txn_id = $2, updated_at = now()
             WHERE id = $1`,
           [cb.id, posted.id],
         );
-        const claimed = Number(cb.amount_cents);
         // A late representment (the sweeper already resolved the dispute) is posted anyway: the
         // network has taken the money. The dispute stays where it is.
         const late = dispute.status !== 'evidence_submitted';
@@ -1136,6 +1145,7 @@ async function handleRepresentment(m: RepresentmentMessage, digest: Buffer): Pro
             suspenseCents: posted.suspenseCents,
             late,
             exceedsChargeback: m.amountCents > claimed,
+            excessCents: Math.max(0, m.amountCents - claimed),
           },
         });
         await recordShortfall(tx, card, posted);
