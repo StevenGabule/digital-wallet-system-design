@@ -267,6 +267,20 @@ describe('§9.1 chargeback invariants under random traffic', () => {
       sent.push(bytes);
       expect((await ingestReport(lines, { bytes })).outcome, `seed ${SEED} day ${day}`).toBe('completed');
     }
+    // DoD 6: every file paid out exactly its declared net (each line here is a first delivery).
+    const { rows: files } = await db.pool.query<{ id: string; declared: string }>(
+      `SELECT id, declared_total_cents::text AS declared FROM recon_files WHERE rail = 'card_issuing' AND state = 'completed'`,
+    );
+    expect(files).toHaveLength(sent.length);
+    for (const f of files) {
+      const cash = await num(
+        `SELECT COALESCE(sum(CASE WHEN e.direction = 'credit' THEN e.amount_cents ELSE -e.amount_cents END), 0)::text AS n
+           FROM ledger_entries e JOIN recon_postings p ON p.ref_id = e.ref_id
+          WHERE p.file_id = $1 AND e.account_id = 'acc_payout_clearing_usd'`,
+        [f.id],
+      );
+      expect(cash, `seed ${SEED} file ${f.id}`).toBe(Number(f.declared));
+    }
     const entries = await num(`SELECT count(*)::text AS n FROM ledger_entries`);
     for (const bytes of sent) {
       expect(await ingestReport([], { bytes }), `seed ${SEED}`).toMatchObject({ outcome: 'no_op', postingsMade: 0 });

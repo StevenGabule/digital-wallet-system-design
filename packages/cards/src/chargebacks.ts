@@ -231,6 +231,13 @@ export async function requestChargeback(
             reasonCode: 'chargeback_requested',
           });
         } else if (dispute.status !== 'under_review') {
+          // A racing request that already filed moved the dispute on. Name the chargeback, not
+          // the state it left behind, so both racers' losers see one answer.
+          const { rows: live } = await tx.query(
+            `SELECT 1 FROM card_chargebacks WHERE dispute_id = $1 AND status IN ${LIVE}`,
+            [disputeId],
+          );
+          if (live.length > 0) throw alreadyChargedBack();
           throw new ConflictError('dispute_not_under_review', `the dispute is ${dispute.status}`);
         }
         const { rows: captures } = await tx.query<CaptureRow>(

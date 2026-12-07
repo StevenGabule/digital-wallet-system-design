@@ -4,15 +4,22 @@
  * services/support mounts them.
  */
 import { newId } from '@app/core';
-import { supportRoutes } from '@app/support-ops';
+import {
+  type DisputeStatus,
+  type SupportActor,
+  supportRoutes,
+  transitionAllowed,
+  transitionDispute,
+} from '@app/support-ops';
 import { authHeader, idempotencyHeader, useTestSchema, useTestServer } from '@app/test-support';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { cancelCard } from '../src/cards.ts';
+import { cancelCard, setCardFrozen } from '../src/cards.ts';
+import { requestChargeback } from '../src/chargebacks.ts';
 import { chargebackRoutes } from '../src/chargeback-routes.ts';
 import { getConfig } from '@app/config';
 import { SimulatedCardIssuingProcessor } from '../src/processor.ts';
-import { cardholderDispute, inTx, purchase, refund } from './chargeback-helpers.ts';
-import { cardholder, issued, setMode, withCtx } from './helpers.ts';
+import { agent, cardholderDispute, inTx, network, purchase, refund } from './chargeback-helpers.ts';
+import { cardholder, deliver, issued, setMode, withCtx } from './helpers.ts';
 import { openCustomerDispute } from '@app/support-ops';
 
 const db = useTestSchema();
@@ -187,5 +194,107 @@ describe('a customer dispute is unchanged for non-card transactions', () => {
     await expect(
       inTx((tx) => openCustomerDispute(tx, holder.principal, { refId: newId('ref'), reasonCode: 'unauthorized' })),
     ).rejects.toMatchObject({ code: 'transaction_not_found' });
+  });
+});
+
+describe('§6.1 intake: the other card movements', () => {
+  it('a purchase on a frozen card is disputable; a chargeback or a representment is not', async () => {
+    const holder = await cardholder(db, 10_000);
+    const { card, token } = await issued(db, holder);
+    const a = await purchase(db, token, 2_000);
+    const b = await purchase(db, token, 1_000);
+    const dispute = await cardholderDispute(holder, a.refId);
+    const cb = await withCtx(() => requestChargeback(agent(), dispute.id, { reason: 'fraud' }, deps));
+    await deliver(
+      await network.representChargeback(token, {
+        networkCaseId: cb.networkCaseId as string,
+        disputedNetworkTxnId: a.networkTxnId,
+        amountCents: 500,
+      }),
+    );
+    await withCtx(() => setCardFrozen(holder.principal, card.id, true));
+    expect((await cardholderDispute(holder, b.refId)).source).toBe('cardholder');
+
+    const { rows } = await db.pool.query<{ ref_id: string; kind: string }>(
+      `SELECT ref_id, kind FROM card_transactions WHERE kind IN ('chargeback', 'representment') ORDER BY kind`,
+    );
+    expect(rows.map((r) => r.kind)).toEqual(['chargeback', 'representment']);
+    for (const r of rows) {
+      await expect(cardholderDispute(holder, r.ref_id), r.kind).rejects.toMatchObject({ code: 'card_movement_not_disputable' });
+    }
+  });
+});
+
+describe('§6.2 the cardholder transition table and its complement', () => {
+  it('every legal pair moves; every other pair, for every actor, is 409 with no transition row', async () => {
+    const holder = await cardholder(db, 10_000);
+    const { token } = await issued(db, holder);
+    const p = await purchase(db, token, 2_000);
+    const dispute = await cardholderDispute(holder, p.refId);
+    const statuses: DisputeStatus[] = ['open', 'under_review', 'evidence_submitted', 'won', 'lost', 'closed'];
+    const actors: SupportActor[] = [
+      { kind: 'user', principal: holder.principal },
+      { kind: 'agent', principal: agent() },
+      { kind: 'system', serviceId: 'test' },
+    ];
+    // The resolution each forced terminal state carries, and the one a system move names (§6.2).
+    const RESOLUTION: Partial<Record<DisputeStatus, string>> = {
+      won: 'network_reversed',
+      lost: 'reversed_partial',
+      closed: 'withdrawn',
+    };
+    const rowsTo = async (to: DisputeStatus): Promise<number> => {
+      const { rows } = await db.pool.query<{ n: string }>(
+        `SELECT count(*)::text AS n FROM dispute_transitions WHERE dispute_id = $1 AND to_status = $2`,
+        [dispute.id, to],
+      );
+      return Number(rows[0]?.n);
+    };
+    let legal = 0;
+    for (const from of statuses) {
+      for (const to of statuses) {
+        if (from === to) continue;
+        for (const actor of actors) {
+          await db.pool.query(
+            `UPDATE disputes SET status = $2::dispute_status, resolution = $3::dispute_resolution,
+                    closed_at = CASE WHEN $2::text = 'closed' THEN now() ELSE NULL END
+              WHERE id = $1`,
+            [dispute.id, from, RESOLUTION[from] ?? null],
+          );
+          const before = await rowsTo(to);
+          const resolution = actor.kind === 'system' && (to === 'won' || to === 'lost') ? RESOLUTION[to] : undefined;
+          const attempt = inTx((tx) =>
+            transitionDispute(tx, actor, dispute.id, to, {
+              reasonCode: 'test',
+              ...(resolution !== undefined ? { resolution: resolution as 'network_reversed' } : {}),
+            }),
+          );
+          const label = `${from}→${to} by ${actor.kind}`;
+          if (transitionAllowed(from, to, actor.kind, 'cardholder')) {
+            legal += 1;
+            await expect(attempt, label).resolves.toBeDefined();
+            expect(await rowsTo(to), label).toBe(before + 1);
+          } else {
+            await expect(attempt, label).rejects.toMatchObject({ code: 'illegal_transition' });
+            expect(await rowsTo(to), `${label} wrote a row`).toBe(before);
+          }
+        }
+      }
+    }
+    // open→under_review, open→closed, under_review→won|evidence_submitted, evidence_submitted→won|lost,
+    // won→closed, lost→closed.
+    expect(legal).toBe(8);
+  });
+
+  it('an agent cannot deny the claim while a chargeback waits for approval (409 chargeback_in_progress)', async () => {
+    const holder = await cardholder(db, 200_000);
+    const { token } = await issued(db, holder);
+    const p = await purchase(db, token, 60_000); // at the four-eyes threshold: it waits
+    const dispute = await cardholderDispute(holder, p.refId);
+    const cb = await withCtx(() => requestChargeback(agent(), dispute.id, { reason: 'fraud' }, deps));
+    expect(cb.status).toBe('pending_approval');
+    await expect(
+      inTx((tx) => transitionDispute(tx, { kind: 'agent', principal: agent() }, dispute.id, 'won', { reasonCode: 'denied' })),
+    ).rejects.toMatchObject({ code: 'chargeback_in_progress' });
   });
 });

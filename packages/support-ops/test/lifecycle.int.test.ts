@@ -261,7 +261,9 @@ describe('§6.6 deadlines and representment guards', () => {
 
 describe('the table itself', () => {
   it('the TRANSITIONS data matches §6.6 row-for-row (pin)', () => {
-    expect(TRANSITIONS).toHaveLength(12);
+    // 10's twelve §6.6 rows, plus split 16 §6.2's five for the cardholder source.
+    expect(TRANSITIONS).toHaveLength(17);
+    expect(TRANSITIONS.filter((t) => t.source === 'cardholder')).toHaveLength(5);
     expect(transitionAllowed('open', 'closed', 'user', 'customer')).toBe(true); // withdraw
     expect(transitionAllowed('open', 'closed', 'user', 'network')).toBe(false);
     expect(transitionAllowed('won', 'open', 'agent', 'customer')).toBe(false); // terminals have no exits

@@ -6,7 +6,8 @@
  * Each call writes the ledger legs, one `transactions` header and one `card_transactions` row
  * under a fresh ref_id that carries only these legs, which is what keeps 09's family sum exact
  * (14 plan D9). Events stay with the callers: a representment must not look like a purchase.
- * The one exception is `card.shortfall.recorded`, which means the same thing on every debit.
+ * `card.shortfall.recorded` means the same thing on every debit, so `recordShortfall` builds it,
+ * and each caller emits it after its own event: 14's order (captured, then shortfall) holds.
  */
 import { Money, newId } from '@app/core';
 import type { Tx } from '@app/db';
@@ -94,22 +95,26 @@ export async function postNetworkDebit(
     legs.push({ accountId: SUSPENSE, direction: 'debit', amountCents: Money.fromCents(split.suspenseCents) });
   }
   legs.push({ accountId: CARD_SETTLEMENT, direction: 'credit', amountCents: Money.fromCents(mv.amountCents) });
-  const posted = await writeMovement(tx, card, kind, mv, legs, split.walletCents, split.suspenseCents);
-  if (split.suspenseCents > 0) {
-    // A receivable operations must collect: the network was paid, the wallet could not cover it.
-    await enqueueEvent(tx, {
-      type: 'card.shortfall.recorded',
-      aggregateId: posted.id,
-      payload: {
-        txnId: posted.txnId,
-        refId: posted.refId,
-        cardId: card.id,
-        userId: card.user_id,
-        amountCents: split.suspenseCents,
-      },
-    });
-  }
-  return posted;
+  return writeMovement(tx, card, kind, mv, legs, split.walletCents, split.suspenseCents);
+}
+
+/**
+ * After a debit, a receivable operations must collect: the network was paid, the wallet could
+ * not cover it. Callers emit it after their own event; nothing is emitted when suspense fronted 0.
+ */
+export async function recordShortfall(tx: Tx, card: MovementCard, posted: PostedMovement): Promise<void> {
+  if (posted.suspenseCents <= 0) return;
+  await enqueueEvent(tx, {
+    type: 'card.shortfall.recorded',
+    aggregateId: posted.id,
+    payload: {
+      txnId: posted.txnId,
+      refId: posted.refId,
+      cardId: card.id,
+      userId: card.user_id,
+      amountCents: posted.suspenseCents,
+    },
+  });
 }
 
 export interface PostedCredit extends PostedMovement {

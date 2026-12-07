@@ -35,6 +35,7 @@ import {
   type NetworkMovement,
   postNetworkCredit,
   postNetworkDebit,
+  recordShortfall,
   walletFacts,
 } from './movements.ts';
 import { AUTH_COLUMNS, type AuthorizationRow, CARD_COLUMNS, type CardRow, lockCard } from './repo.ts';
@@ -880,6 +881,7 @@ async function handleClearing(m: ClearingMessage, digest: Buffer): Promise<Netwo
             forced: !open,
           },
         });
+        await recordShortfall(tx, card, posted);
 
         if (open) {
           const captured = Number(auth.captured_cents) + m.amountCents;
@@ -1136,6 +1138,7 @@ async function handleRepresentment(m: RepresentmentMessage, digest: Buffer): Pro
             exceedsChargeback: m.amountCents > claimed,
           },
         });
+        await recordShortfall(tx, card, posted);
         return answer('represented', posted.id);
       },
       { isolation: 'serializable' },
