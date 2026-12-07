@@ -13,7 +13,7 @@ import { getConfig, s3 } from '@app/config';
 import type { TestDb } from '@app/test-support';
 import { cardholder, deliver, issued, type Cardholder } from '../../cards/test/helpers.ts';
 import { ingestSettlementFile, type IngestFaults } from '../src/ingest.ts';
-import { ISSUER_REPORT_PREFIX } from '../src/issuing.ts';
+import { ISSUER_REPORT_PREFIX, ISSUER_REPORT_SIGNATURE_META, signIssuerReport } from '../src/issuing.ts';
 import type { IngestResult } from '../src/types.ts';
 import { run, uploadFile } from './helpers.ts';
 
@@ -112,23 +112,37 @@ export function uniqueBusinessDate(): string {
   return new Date(base).toISOString().slice(0, 10);
 }
 
-/** Uploads a rendered report under a test key and ingests it through 11's pipeline. */
+/** The object metadata the network attaches (plan V5): its signature over the exact bytes.
+ * `signature: null` sends the report unsigned; a string sends that signature instead. */
+function reportMetadata(bytes: Buffer, signature?: string | null): Record<string, string> | undefined {
+  if (signature === null) return undefined;
+  return { [ISSUER_REPORT_SIGNATURE_META]: signature ?? signIssuerReport(bytes) };
+}
+
+/** Uploads a rendered, signed report under a test key and ingests it through 11's pipeline. */
 export async function ingestReport(
   lines: readonly IssuerSettlementLine[],
-  opts: { businessDate?: string; faults?: IngestFaults; bytes?: Buffer } = {},
+  opts: {
+    businessDate?: string; faults?: IngestFaults; bytes?: Buffer; signature?: string | null;
+  } = {},
 ): Promise<IngestResult & { key: string; bucket: string }> {
   const bytes = opts.bytes ?? renderIssuerSettlementReport(opts.businessDate ?? '2026-12-06', lines);
-  const { bucket, key } = await uploadFile(bytes);
+  const { bucket, key } = await uploadFile(bytes, reportMetadata(bytes, opts.signature));
   const result = await run(() =>
     ingestSettlementFile({ rail: 'card_issuing', s3Bucket: bucket, s3Key: key, trigger: 'manual' }, opts.faults));
   return { ...result, bucket, key };
 }
 
-/** Drops a report where the network does: the per-day prefix the nightly run lists. */
-export async function dropReport(businessDate: string, lines: readonly IssuerSettlementLine[]): Promise<string> {
-  const key = `${ISSUER_REPORT_PREFIX}/${businessDate}/report-${process.pid}.csv`;
+/** Drops a signed report where the network does: the per-day prefix the nightly run lists. */
+export async function dropReport(
+  businessDate: string, lines: readonly IssuerSettlementLine[],
+  opts: { signature?: string | null; name?: string } = {},
+): Promise<string> {
+  const key = `${ISSUER_REPORT_PREFIX}/${businessDate}/${opts.name ?? 'report'}-${process.pid}.csv`;
+  const bytes = renderIssuerSettlementReport(businessDate, lines);
   await s3().send(new PutObjectCommand({
-    Bucket: getConfig().rails.settlementBucket, Key: key, Body: renderIssuerSettlementReport(businessDate, lines),
+    Bucket: getConfig().rails.settlementBucket, Key: key, Body: bytes,
+    Metadata: reportMetadata(bytes, opts.signature),
   }));
   return key;
 }

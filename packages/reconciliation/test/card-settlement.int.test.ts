@@ -3,20 +3,22 @@
  * through 11's pipeline, real Postgres and S3. Every test also checks the load-bearing claim (§1):
  * the cash a report posts to payout_clearing equals its declared net, whatever its lines matched.
  */
-import { simulatedInterchange } from '@app/cards';
+import { createHmac } from 'node:crypto';
+import { renderIssuerSettlementReport, simulatedInterchange } from '@app/cards';
+import { getConfig } from '@app/config';
 import { ensureChartOfAccounts } from '@app/ledger';
 import { ensureSettlementBucket } from '@app/rails';
 import { useTestSchema } from '@app/test-support';
 import { newId } from '@app/core';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { approveResolution, resolveBreak } from '../src/breaks.ts';
-import { sweepUnsettledCardTransactions } from '../src/issuing.ts';
+import { signIssuerReport, sweepUnsettledCardTransactions } from '../src/issuing.ts';
 import { runNightlyIngest } from '../src/nightly.ts';
 import {
   balance, balances, breaksFor, cashPostedBy, declaredNet, dropReport, forceCapture, ingestReport, lineFor,
   purchase, refund, spender, strangerLine, uniqueBusinessDate, CARD_SETTLEMENT,
 } from './card-helpers.ts';
-import { run } from './helpers.ts';
+import { pendingTopup, run } from './helpers.ts';
 
 vi.setConfig({ testTimeout: 90_000 });
 
@@ -312,6 +314,76 @@ describe('discovery (§6.5)', () => {
   });
 });
 
+describe('report authenticity (plan V5)', () => {
+  const rejection = async (fileId: string): Promise<{ state: string; reject_reason: string | null; records: string; events: string }> => {
+    const { rows } = await db.pool.query<{ state: string; reject_reason: string | null; records: string; events: string }>(
+      `SELECT f.state, f.reject_reason,
+              (SELECT count(*) FROM recon_records r WHERE r.first_file_id = f.id)::text AS records,
+              (SELECT count(*) FROM outbox_events o WHERE o.type = 'recon.file.rejected' AND o.aggregate_id = f.id)::text AS events
+         FROM recon_files f WHERE f.id = $1`,
+      [fileId],
+    );
+    return rows[0] as { state: string; reject_reason: string | null; records: string; events: string };
+  };
+
+  it('an unsigned, tampered or wrongly keyed report is rejected unparsed; the genuine one then settles', async () => {
+    const s = await spender(db);
+    const p = await purchase(db, s, 2_000);
+    const lines = [lineFor(p)];
+    const genuine = renderIssuerSettlementReport('2026-12-06', lines);
+    const before = await balances(db);
+    const forged = [
+      { why: 'unsigned', opts: { signature: null } },
+      { // the network's signature, moved onto bytes that claim more was paid
+        why: 'tampered',
+        opts: {
+          bytes: renderIssuerSettlementReport('2026-12-06', [lineFor(p, { amountCents: 2_400 })]),
+          signature: signIssuerReport(genuine),
+        },
+      },
+      { why: 'another key', opts: { signature: createHmac('sha256', 'not-the-network').update(genuine).digest('hex') } },
+      { // the webhook key itself: a webhook signature must never pass as a report signature
+        why: 'the webhook key',
+        opts: { signature: createHmac('sha256', getConfig().cardIssuing.webhookSecret).update(genuine).digest('hex') },
+      },
+    ];
+    // Deliveries of the same bytes are one file to 11 (content hash), each refused on its own run.
+    const refusals = new Map<string, number>();
+    for (const f of forged) {
+      const res = await ingestReport(lines, f.opts);
+      expect(res, f.why).toMatchObject({ outcome: 'failed', recordsParsed: 0, postingsMade: 0 });
+      refusals.set(res.fileId, (refusals.get(res.fileId) ?? 0) + 1);
+      expect(await rejection(res.fileId), f.why).toEqual({
+        state: 'rejected', reject_reason: 'settlement_file_unauthenticated', records: '0',
+        events: String(refusals.get(res.fileId)),
+      });
+    }
+    expect([...refusals.values()].sort()).toEqual([1, 3]); // the tampered bytes, and the genuine bytes 3×
+    expect(await balances(db)).toEqual(before);
+    expect(await count(`SELECT count(*)::text AS n FROM card_settlement_matches`)).toBe(0);
+
+    // The same bytes the unsigned delivery carried, now signed: the rejection does not stick.
+    const real = await ingestReport(lines);
+    expect(real).toMatchObject({ outcome: 'completed', recordsMatched: 1, postingsMade: 1 });
+    expect(await cashPostedBy(db, real.fileId)).toBe(declaredNet(lines));
+  });
+
+  it('the nightly run refuses an unsigned report in the day prefix and alarms with recon.file.rejected', async () => {
+    const s = await spender(db);
+    const day = uniqueBusinessDate();
+    const p = await purchase(db, s, 1_700);
+    await dropReport(day, [lineFor(p)], { signature: null });
+    const ran = await run(() => runNightlyIngest({ businessDate: day, rails: ['card_issuing'] }));
+    expect(ran.missing).toEqual([]); // a report arrived; its rejection is the alarm (spec §8 #9)
+    expect(ran.results).toHaveLength(1);
+    expect(ran.results[0]).toMatchObject({ outcome: 'failed', recordsParsed: 0, postingsMade: 0 });
+    expect(await rejection((ran.results[0] as { fileId: string }).fileId)).toMatchObject({
+      state: 'rejected', reject_reason: 'settlement_file_unauthenticated', events: '1',
+    });
+    expect(await count(`SELECT count(*)::text AS n FROM card_settlement_matches`)).toBe(0);
+  });
+});
+
 describe("11's queue resolves issuing breaks unchanged", () => {
   // Generated ids: a digit-heavy literal trips the queue's PAN CHECK on pending_action.
   const operator = newId('usr');
@@ -332,6 +404,22 @@ describe("11's queue resolves issuing breaks unchanged", () => {
     expect(r.state).toBe('resolved');
     expect((await balances(db)).suspense - before.suspense).toBe(900 - ic(900));
     expect(await balance(db, 'acc_fee_revenue_usd') - feeBefore).toBe(-(900 - ic(900)));
+  });
+
+  it('match_to_expectation is refused: no expectation explains a card line (plan V5)', async () => {
+    await ingestReport([strangerLine(900)]);
+    const topup = await pendingTopup(db, { amount: 900 - ic(900) }); // a bank expectation of the same net
+    const before = await balances(db);
+    const b = await versionOf('unmatched_in_file');
+    await expect(run(() => resolveBreak({
+      breakId: b.id, action: 'match_to_expectation', actorId: operator, expectedVersion: b.version,
+      targetRefId: topup.refId, note: 'it looks like that topup',
+    }))).rejects.toMatchObject({ code: 'resolution_action_invalid_for_class' });
+    expect(await count(`SELECT count(*)::text AS n FROM recon_breaks WHERE id = $1 AND state = 'open'`, [b.id])).toBe(1);
+    expect(await count(
+      `SELECT count(*)::text AS n FROM settlement_expectations WHERE ref_id = $1 AND state = 'open'`, [topup.refId],
+    )).toBe(1);
+    expect(await balances(db)).toEqual(before);
   });
 
   it('reclassify into a user wallet at or over the threshold needs a second operator', async () => {

@@ -25,11 +25,14 @@ export {
   classifyIssuingLine,
   INTERCHANGE_REVENUE,
   ISSUER_REPORT_PREFIX,
+  ISSUER_REPORT_SIGNATURE_META,
   type IssuingRecordRow,
   type IssuingVerdict,
   issuingSettleLegs,
   listIssuerReports,
+  signIssuerReport,
   sweepUnsettledCardTransactions,
+  verifyIssuerReport,
 } from './issuing.ts';
 export { runNightlyIngest, sweepAgedBreaks, sweepStalePending } from './nightly.ts';
 export {

@@ -85,9 +85,16 @@ async function suspensePosition(
   };
 }
 
-function assertLegal(classification: BreakClassification, action: ResolutionAction): void {
-  if (!LEGAL[classification].includes(action)) {
-    throw new ResolutionActionInvalidForClass(action, classification);
+/** Rails that settle against `settlement_expectations`. The card_issuing rail matches 14's card
+ * movements instead (split 15), so it has no expectation to match a break to. */
+const EXPECTATION_RAILS: ReadonlySet<string> = new Set(['bank_ach', 'card_network']);
+
+function assertLegal(b: Pick<BreakRow, 'classification' | 'rail'>, action: ResolutionAction): void {
+  if (!LEGAL[b.classification].includes(action)) {
+    throw new ResolutionActionInvalidForClass(action, b.classification);
+  }
+  if (action === 'match_to_expectation' && !EXPECTATION_RAILS.has(b.rail)) {
+    throw new ResolutionActionInvalidForClass(action, `${b.rail} ${b.classification}`);
   }
 }
 
@@ -144,6 +151,12 @@ async function executeResolution(
     const exp = exps[0];
     if (exp === undefined || exp.state !== 'open') {
       throw new ResolutionActionInvalidForClass('match_to_expectation', 'no open expectation for that ref');
+    }
+    // A break is explained only by an expectation on its own rail: settling another rail's
+    // expectation would mark money arrived that no file of that rail ever showed. Checked here
+    // too, not only at propose, because an approval executes a stored pending action.
+    if (exp.rail !== b.rail) {
+      throw new ResolutionActionInvalidForClass('match_to_expectation', `${b.rail} ${b.classification} (expectation on ${exp.rail})`);
     }
     // Unwind the suspense parking (back to the clearing account it came from), then
     // settle the named expectation — the operator doing by hand what P5 refused to guess.
@@ -248,7 +261,17 @@ export async function resolveBreak(
       throw new BreakAlreadyResolved(args.breakId);
     }
     if (b.version !== args.expectedVersion) throw new BreakVersionConflict(args.breakId);
-    assertLegal(b.classification, args.action);
+    assertLegal(b, args.action);
+    if (args.action === 'match_to_expectation') {
+      // Refuse another rail's expectation at proposal too, so it never waits for a second operator.
+      const { rows } = await tx.query<{ rail: string }>(
+        `SELECT rail FROM settlement_expectations WHERE ref_id = $1`, [args.targetRefId ?? ''],
+      );
+      const rail = rows[0]?.rail;
+      if (rail !== undefined && rail !== b.rail) {
+        throw new ResolutionActionInvalidForClass(args.action, `${b.rail} ${b.classification} (expectation on ${rail})`);
+      }
+    }
     const pending: PendingAction = {
       action: args.action, actorId: args.actorId, targetAccountId: args.targetAccountId,
       targetRefId: args.targetRefId, amountCents: args.amountCents, note: args.note,

@@ -4,7 +4,7 @@ import { getConfig, s3 } from '@app/config';
 import { AppError, newId, type Money } from '@app/core';
 import { withTransaction, type Tx } from '@app/db';
 import { enqueueEvent } from '@app/outbox';
-import { applyIssuingRecords } from './issuing.ts';
+import { applyIssuingRecords, ISSUER_REPORT_SIGNATURE_META, verifyIssuerReport } from './issuing.ts';
 import { matchRecords } from './match.ts';
 import { PARSERS } from './parsers.ts';
 import { deriveReconRef, recordSha256 } from './refs.ts';
@@ -13,7 +13,7 @@ import {
   FUNDING_CLEARING, PAYOUT_CLEARING, postSuspense, settleExpectation, type ExpectationRow,
 } from './settle.ts';
 import {
-  FileTruncated, FileUnparsable, RunInProgress,
+  FileTruncated, FileUnauthenticated, FileUnparsable, RunInProgress,
   type IngestResult, type MatchInputRecord, type NormalizedRecord, type OpenExpectation,
   type Rail,
 } from './types.ts';
@@ -67,11 +67,19 @@ export async function ingestSettlementFile(
   // Parse OUTSIDE any transaction: pure CPU, and a reject still needs a file row.
   let parsed: ReturnType<typeof PARSERS.bank_ach.parse> | undefined;
   let parseError: AppError | undefined;
-  try {
-    parsed = PARSERS[args.rail].parse(bytes);
-  } catch (e) {
-    if (e instanceof FileUnparsable || e instanceof FileTruncated) parseError = e;
-    else throw e;
+  // Split 15 plan V5: the issuer report is not listed by a trusted registry, so its bytes must
+  // carry the network's signature. An unsigned or tampered report is rejected unparsed; the same
+  // bytes, delivered again with a valid signature, ingest normally.
+  if (args.rail === 'card_issuing'
+    && !verifyIssuerReport(bytes, object.Metadata?.[ISSUER_REPORT_SIGNATURE_META])) {
+    parseError = new FileUnauthenticated(`issuer report ${args.s3Key} has no valid signature`);
+  } else {
+    try {
+      parsed = PARSERS[args.rail].parse(bytes);
+    } catch (e) {
+      if (e instanceof FileUnparsable || e instanceof FileTruncated) parseError = e;
+      else throw e;
+    }
   }
 
   // Register file + claim the run. One small transaction; the active_uq partial index

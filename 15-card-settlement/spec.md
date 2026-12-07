@@ -160,6 +160,14 @@ breaks. The route classes and degradation rows are 11's.
 
 S3 key `card_issuing/issuer_settlement/{businessDate}/{name}.csv` in the settlement bucket.
 
+**Signed (plan V5).** The object carries `x-amz-meta-signature`: hex HMAC-SHA256 over the exact
+bytes. The key is HMAC-SHA256(`CARD_ISSUING_WEBHOOK_SECRET`, `issuer-settlement-report/v1`): the
+network's shared secret, with a label so a webhook signature never verifies as a report signature.
+The prefix has no trusted registry the way 04's files do, so the signature is the only proof the
+network wrote the report. It is checked in a constant-time compare before parsing. A report that
+fails the check is rejected unparsed as `settlement_file_unauthenticated`. The same bytes,
+delivered again with a valid signature, ingest normally.
+
 ```
 business_date,network_txn_id,record_type,amount_cents,interchange_cents,currency,cleared_at
 2026-12-06,ntx_000001,purchase,2500,38,USD,2026-12-06T14:02:11Z
@@ -315,7 +323,9 @@ A settled line emits `recon.settlement.posted`, with these payload fields:
 | 6 | A refund line for a movement that is a purchase | `unmatched_in_file`: kind is part of the match |
 | 7 | Two runs of the same file at once | 11's active-run index: the second gets 409 `run_in_progress` |
 | 8 | A malformed, truncated or PAN-carrying report, or one repeating a `network_txn_id` | Rejected, `recon.file.rejected`, nothing written |
-| 9 | Read-only mode | 11's route classes apply. The nightly tick is not a request and keeps running, as 11's does today |
+| 9 | An unsigned, tampered or wrongly keyed report (plan V5) | Rejected unparsed as `settlement_file_unauthenticated`, `recon.file.rejected`, nothing written. The nightly run does not alarm `recon.file.missing` for that day: the rejection is the alarm |
+| 10 | An operator matches an issuing break to an expectation (plan V5) | 422: the rail has no expectations. 11's queue also refuses any break matched to another rail's expectation, at proposal and at approval |
+| 11 | Read-only mode | 11's route classes apply. The nightly tick is not a request and keeps running, as 11's does today |
 
 ---
 

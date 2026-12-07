@@ -111,6 +111,31 @@ split does not touch them.
 - **Fix:** its second step now stops at 0028, and this split's upgrade test stops at 0031, so a
   later split cannot break either.
 
+**V5 — the security review of the merged split (2026-12-07).** Two medium findings. A new test
+reproduced each before its fix: all four fail on the merged code and pass after.
+- **The report was unauthenticated.** 11's other rails only ingest files listed in 04's registry,
+  which a trusted component writes. D7 discovers issuer reports by S3 prefix, so anyone who could
+  write under it could post a forged report: one that marks movements settled and parks what it
+  likes in suspense.
+  - **Fix:** the report is signed like 14's webhooks (spec §6.1), with a key derived from
+    `CARD_ISSUING_WEBHOOK_SECRET` under a fixed label. No new secret is provisioned, and a webhook
+    signature cannot pass as a report signature.
+  - **Where the check runs:** in `ingestSettlementFile`, before parsing, so the manual `POST /runs`
+    path is covered as well as the nightly run.
+  - **On failure:** the file is rejected as `settlement_file_unauthenticated` through 11's existing
+    rejected-file path.
+- **`match_to_expectation` had no rail check.** Adding a third rail to 11's queue let an operator
+  resolve a `card_issuing` break against an ACH or card-acquiring expectation. That settles
+  another rail's expectation that no file of that rail ever showed. The same gap already existed
+  between 11's two rails.
+  - **Fix:** the action is illegal on a rail without expectations, and the expectation must be on
+    the break's own rail.
+  - **When it is checked:** at proposal, so an over-threshold request is never parked for a second
+    operator, and again at execution, so an approval cannot carry a stale one through.
+- **Left as is:** 11's `match_to_expectation` still does not compare direction or amount. P5 hands
+  exactly those ambiguous cases to an operator, so checking them is 11's design question, not a
+  rail-parity gap.
+
 **Coordination.** Built in parallel with three other sessions.
 - **6d:** 14's security fixes, PR #5. Agreed to hold `env.ts`, `pan-guard` and 14's files until it
   merged; this split's single `env.ts` hunk was announced first.

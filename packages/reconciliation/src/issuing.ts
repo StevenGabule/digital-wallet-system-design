@@ -11,6 +11,7 @@
  * A crash between lines leaves every finished line with its whole effect and no line with half
  * of one.
  */
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { ListObjectsV2Command } from '@aws-sdk/client-s3';
 import { getConfig, s3 } from '@app/config';
 import { newId, type Money } from '@app/core';
@@ -26,6 +27,31 @@ export const CARD_SETTLEMENT = 'acc_card_settlement_usd';
 export const INTERCHANGE_REVENUE = 'acc_interchange_revenue_usd';
 /** §6.1: where the network drops the report, one prefix per business date. */
 export const ISSUER_REPORT_PREFIX = 'card_issuing/issuer_settlement';
+/** §6.1 (plan V5): the S3 user-metadata key carrying the report's signature. */
+export const ISSUER_REPORT_SIGNATURE_META = 'signature';
+
+/**
+ * Plan V5: the report is authenticated like 14's webhooks. Anyone who can write under the prefix
+ * could otherwise post a forged report, and a forged report can mark movements settled and park
+ * whatever it likes in suspense. The key is derived from the network's shared secret
+ * (`CARD_ISSUING_WEBHOOK_SECRET`) with a fixed label, so a webhook signature can never pass as a
+ * report signature and no new secret has to be provisioned.
+ */
+function issuerReportKey(): Buffer {
+  return createHmac('sha256', getConfig().cardIssuing.webhookSecret)
+    .update('issuer-settlement-report/v1').digest();
+}
+
+/** Hex HMAC-SHA256 of the exact report bytes. The network side (and its simulator) signs. */
+export function signIssuerReport(bytes: Buffer): string {
+  return createHmac('sha256', issuerReportKey()).update(bytes).digest('hex');
+}
+
+/** Constant-time check of a signature from the object's metadata; a missing one fails. */
+export function verifyIssuerReport(bytes: Buffer, signature: string | undefined): boolean {
+  if (signature === undefined || !/^[0-9a-f]{64}$/.test(signature)) return false;
+  return timingSafeEqual(Buffer.from(signIssuerReport(bytes), 'hex'), Buffer.from(signature, 'hex'));
+}
 
 const serializable = { isolation: 'serializable' as const };
 

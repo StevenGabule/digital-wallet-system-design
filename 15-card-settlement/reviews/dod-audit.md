@@ -89,6 +89,10 @@ Two more were found while building:
 - **V1:** 11's run counters, fixed in `ingest.ts`; every 11 suite passes unchanged.
 - **V4:** 14's upgrade test now stops at 0028.
 
+The security review of the merged split (V5) changed two more in 11:
+- `ingestSettlementFile` verifies the issuer report's signature before parsing;
+- `resolveBreak` and `executeResolution` refuse `match_to_expectation` across rails.
+
 ## Coordination
 
 Built alongside three other sessions, each told before work started and again before any shared
@@ -107,3 +111,18 @@ untouched.
   concurrency (V1), and 14's upgrade test broke once head passed 0028 (V4).
 - **Final `npm run verify`** (typecheck, lint, smoke, full suite, coverage audit) on the final tree:
   **exit 0, 149 files, 1397/1397 tests, coverage audit ok (43 requirements, 0 gaps).**
+- **Security review of the merged split (V5).** It found two medium issues: the issuer report was
+  unauthenticated, and a break could be matched to another rail's expectation. Four new tests
+  reproduce them:
+  - "report authenticity (plan V5)": unsigned, tampered, wrongly keyed and webhook-keyed reports
+    are rejected unparsed, and the genuine report then settles;
+  - the nightly run refuses an unsigned report and raises `recon.file.rejected`;
+  - an issuing break cannot be matched to an expectation;
+  - in 11's queue, a cross-rail match is refused at proposal, including over the four-eyes
+    threshold.
+
+  All four failed on the merged code and pass after the fix. Three full runs on the shared
+  database failed only on 5 s statement timeouts in unrelated suites. The load average was about
+  4, with other sessions' runs alongside. A lock sampler over the fourth run saw only ordinary
+  `accounts … FOR UPDATE` row waits. That run, with `VITEST_MAX_WORKERS=4` on the final tree:
+  **exit 0, 149 files, 1401/1401 tests, coverage audit ok (43 requirements, 0 gaps).**
