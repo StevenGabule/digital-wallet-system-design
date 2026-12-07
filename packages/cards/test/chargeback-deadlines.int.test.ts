@@ -93,3 +93,19 @@ describe('the filing deadline', () => {
     expect(await eventsFor('card.issuer_chargeback.window_missed', dispute.id)).toHaveLength(0);
   });
 });
+
+describe('§6.8 degraded mode', () => {
+  it('deadline transitions and notices still run in read-only mode, since they write no ledger legs', async () => {
+    const closing = await opened();
+    await withCtx(() => requestChargeback(agent(), closing.dispute.id, { reason: 'fraud' }, chargebackDeps()));
+    await moveDeadline(closing.dispute.id, '-1 minute');
+    const warned = await opened();
+    await moveDeadline(warned.dispute.id, '5 days');
+
+    await setMode(db, 'read_only');
+    await withCtx(() => sweepDisputeDeadlines());
+    await setMode(db, 'full');
+    expect(await disputeRow(db, closing.dispute.id)).toMatchObject({ status: 'closed', resolution: 'reversed_full' });
+    expect(await eventsFor('dispute.deadline_approaching', warned.dispute.id)).toHaveLength(1);
+  });
+});

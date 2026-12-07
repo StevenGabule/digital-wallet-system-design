@@ -33,7 +33,12 @@ beforeEach(async () => {
   await setMode(db, 'full');
 });
 
-const AGENT_SCOPES = ['support:dispute:read', 'support:dispute:write', 'support:reversal:approve'];
+const AGENT_SCOPES = [
+  'support:dispute:read',
+  'support:dispute:write',
+  'support:reversal:request',
+  'support:reversal:approve',
+];
 const agentHeaders = (): Record<string, string> => authHeader({ userId: newId('agt'), scopes: AGENT_SCOPES });
 
 async function call(method: string, path: string, headers: Record<string, string>, body?: unknown) {
@@ -167,6 +172,30 @@ describe('§5 the agent surface', () => {
     const one = await call('GET', `/support/card-chargebacks/${first.json.chargebackId as string}`, agentHeaders());
     expect(one.json).toMatchObject({ chargeback: { status: 'filed' }, dispute: { status: 'evidence_submitted' } });
     expect((one.json.movements as Array<{ kind: string }>).map((m) => m.kind)).toEqual(['capture', 'chargeback']);
+  });
+
+  it('the request route needs dispute work and the reversal-request capability together (plan V11)', async () => {
+    const holder = await cardholder(db, 10_000);
+    const { token } = await issued(db, holder);
+    const p = await purchase(db, token, 900); // below four-eyes: an allowed request files at once
+    const dispute = await cardholderDispute(holder, p.refId);
+    const path = `/support/disputes/${dispute.id}/chargeback`;
+    for (const scopes of [
+      ['support:dispute:read', 'support:dispute:write', 'support:reversal:approve'],
+      ['support:dispute:read', 'support:reversal:request', 'support:reversal:approve'],
+    ]) {
+      const agentWith = authHeader({ userId: newId('agt'), scopes });
+      const res = await call('POST', path, { ...agentWith, ...idempotencyHeader() }, { reason: 'fraud' });
+      expect(res.status, scopes.join(' ')).toBe(403);
+    }
+    const before = await db.pool.query<{ status: string }>(`SELECT status FROM disputes WHERE id = $1`, [dispute.id]);
+    expect(before.rows[0]?.status).toBe('open');
+    const none = await db.pool.query(`SELECT 1 FROM card_chargebacks WHERE dispute_id = $1`, [dispute.id]);
+    expect(none.rows).toHaveLength(0);
+
+    const ok = await call('POST', path, { ...agentHeaders(), ...idempotencyHeader() }, { reason: 'fraud' });
+    expect(ok.status).toBe(201);
+    expect(ok.json).toMatchObject({ status: 'filed', amountCents: 900, requiresApproval: false });
   });
 
   it('a PAN in the request or reject body is refused before the handler', async () => {

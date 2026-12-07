@@ -170,6 +170,37 @@ describe('§6.3 the processor answers', () => {
     const { rows } = await db.pool.query(`SELECT 1 FROM card_chargebacks WHERE dispute_id = $1`, [dispute.id]);
     expect(rows).toHaveLength(0);
   });
+
+  it('read-only refuses the approval and the re-drive before the processor; after recovery the tick files once', async () => {
+    // An approved row the tick still owes a filing (the processor was down at request)...
+    const { dispute } = await disputed(10_000, 2_000);
+    const deps = chargebackDeps();
+    deps.processor.scriptChargebacks({ outcome: 'unavailable' });
+    await codeOf(withCtx(() => requestChargeback(agent(), dispute.id, { reason: 'fraud' }, deps)));
+    const { rows } = await db.pool.query<{ id: string }>(`SELECT id FROM card_chargebacks WHERE dispute_id = $1`, [
+      dispute.id,
+    ]);
+    const owed = rows[0]?.id as string;
+    expect(await chargebackRow(db, owed)).toMatchObject({ status: 'approved' });
+    // ...and a request waiting for its second agent.
+    const big = await disputed(THRESHOLD + 1_000, THRESHOLD);
+    const pending = await withCtx(() => requestChargeback(agent(), big.dispute.id, { reason: 'not_received' }, deps));
+    expect(pending.status).toBe('pending_approval');
+    const callsBefore = deps.processor.fileChargebackCalls.length;
+
+    await setMode(db, 'read_only');
+    expect((await codeOf(withCtx(() => approveChargeback(agent(), pending.id, deps)))).code).toBe('system_read_only');
+    const later = new Date(Date.now() + 120_000);
+    expect(await withCtx(() => sweepChargebacks(later, deps))).toMatchObject({ redriven: 0 });
+    expect(deps.processor.fileChargebackCalls).toHaveLength(callsBefore);
+    expect(await chargebackRow(db, pending.id)).toMatchObject({ status: 'pending_approval' });
+    expect(await chargebackRow(db, owed)).toMatchObject({ status: 'approved' });
+
+    await setMode(db, 'full');
+    expect(await withCtx(() => sweepChargebacks(later, deps))).toMatchObject({ redriven: 1 });
+    expect(await chargebackRow(db, owed)).toMatchObject({ status: 'filed' });
+    expect(await events(db, 'card.issuer_chargeback.filed')).toHaveLength(1);
+  });
 });
 
 describe('§6.3 the guards', () => {

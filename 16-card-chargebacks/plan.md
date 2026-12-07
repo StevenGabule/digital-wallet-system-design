@@ -438,3 +438,18 @@ review of the merged split, medium).**
   representment's wallet leg exceeds its chargeback.
 - **The same review's high finding** (10's reversal path accepted card movements, so a purchase
   could be both charged back and reversed) is D7, closed by 09's PR #15 (V7).
+
+**V11 — the request route needs the reversal-request scope as well (security review of the merged
+split, medium).**
+- **Finding:** spec §5 gated `POST /support/disputes/:id/chargeback` on `support:dispute:write`
+  alone. Below the four-eyes threshold a request files at once and credits the wallet, so an agent
+  who held only dispute work could move up to the threshold per case. 10 keeps that capability apart
+  (`support:reversal:request`, scopes.ts: "held separately"), and its `POST /support/reversals`
+  needs it.
+- **Fix:** `requireAgent` takes several scopes and ANDs them, as `requireScopes` does, and the
+  request route requires `support:dispute:write` and `support:reversal:request`. Spec §5 says so.
+  The intake suite proves that either scope alone is `403`, with the dispute still `open` and no
+  chargeback row, and that both together file.
+- **Unchanged:** approve and reject keep `support:reversal:approve`, and the reads keep
+  `support:dispute:read`. The functions check no scope; the routes are the gate, as for 10's
+  `requestReversal`.
