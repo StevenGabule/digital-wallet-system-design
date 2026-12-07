@@ -1,7 +1,7 @@
 export * from './types.ts';
 export { deriveReconRef, recordSha256 } from './refs.ts';
 export { matchRecords } from './match.ts';
-export { bankParser, cardParser, PARSERS } from './parsers.ts';
+export { bankParser, cardParser, ISSUER_HEADER, issuerParser, PARSERS } from './parsers.ts';
 export {
   attachRailReference,
   closeExpectation,
@@ -18,6 +18,19 @@ export {
   SUSPENSE_ACCOUNT,
 } from './settle.ts';
 export { ingestSettlementFile, type IngestFaults } from './ingest.ts';
+export {
+  applyIssuingRecords,
+  CARD_SETTLEMENT,
+  type CardMovement,
+  classifyIssuingLine,
+  INTERCHANGE_REVENUE,
+  ISSUER_REPORT_PREFIX,
+  type IssuingRecordRow,
+  type IssuingVerdict,
+  issuingSettleLegs,
+  listIssuerReports,
+  sweepUnsettledCardTransactions,
+} from './issuing.ts';
 export { runNightlyIngest, sweepAgedBreaks, sweepStalePending } from './nightly.ts';
 export {
   approveResolution, assignBreak, getBreak, listBreaks, resolveBreak, type BreakSummary,

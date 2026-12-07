@@ -22,6 +22,11 @@ export {
 } from './network.ts';
 export { IssuingNetworkDriver, type MerchantOpts, networkId, type SignedNetworkMessage } from './network-driver.ts';
 export {
+  type IssuerSettlementLine,
+  renderIssuerSettlementReport,
+  simulatedInterchange,
+} from './settlement-report.ts';
+export {
   cardProcessorFromConfig,
   LogCardIssuingProcessor,
   type ProvisionScript,

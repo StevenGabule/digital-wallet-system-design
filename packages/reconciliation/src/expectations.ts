@@ -1,6 +1,6 @@
 import { newId, type Money } from '@app/core';
 import type { Tx } from '@app/db';
-import { RailReferenceConflict, type Rail } from './types.ts';
+import { RailReferenceConflict, type ExpectationRail } from './types.ts';
 
 /**
  * §4.1 — records that a ledger ref_id has legs in pending_settlement awaiting a named
@@ -13,7 +13,7 @@ export async function recordExpectation(
   e: {
     refId: string;
     clearingAccountId: string;
-    rail: Rail;
+    rail: ExpectationRail;
     direction: 'inbound' | 'outbound';
     amountCents: Money;
     counterpartyRef?: string | undefined;

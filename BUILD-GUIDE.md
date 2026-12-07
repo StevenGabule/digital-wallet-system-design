@@ -18,8 +18,8 @@ The system answers one question, continuously and provably: **whose money is thi
 now?** Everything else exists to get a request to that ledger correctly, exactly once, and
 to tell the user what happened.
 
-Fourteen splits, built in dependency order: the thirteen of v1, then card issuing (14), the
-first v2 split. Backend and API only — no mobile or web client.
+Fifteen splits, built in dependency order: the thirteen of v1, then card issuing (14) and
+card network settlement (15), the first two v2 splits. Backend and API only — no mobile or web client.
 
 ---
 
@@ -85,7 +85,7 @@ running natively on your machine will not collide:
 npm run db:migrate
 ```
 
-Applies `infra/migrations/0001` through `0028` in order. These are **plain SQL files**, not an
+Applies `infra/migrations/0001` through `0031` in order. These are **plain SQL files**, not an
 ORM's generated output — the ledger's core mechanism is fixed-order `SELECT … FOR UPDATE`
 under `SERIALIZABLE`, and hiding that behind an ORM escape hatch would obscure the one part
 that must stay legible.
@@ -116,7 +116,7 @@ npm run verify
 ```
 
 The full gate: typecheck → lint → smoke → the entire test suite → coverage audit. Expect
-**145 test files, 1347 tests**, and an exit code of `0`.
+**149 test files, 1397 tests**, and an exit code of `0`.
 
 This takes a few minutes. The integration tests run against the live Compose stack — there
 are no mocks for infrastructure anywhere in this project. A test that passes here passes
@@ -130,7 +130,7 @@ against real Postgres semantics, real SQS delivery behavior, and real LocalStack
 # The stack is healthy
 docker compose -f infra/compose.yaml ps
 
-# The schema is at 28 migrations
+# The schema is at 31 migrations
 docker exec wallet-postgres-1 psql -U wallet -d wallet -c \
   "SELECT count(*) FROM schema_migrations"
 
@@ -172,6 +172,7 @@ groups can genuinely be worked concurrently.
 01–12 ─▶ 13-observability-audit
 
 01 + 02 + 03 + 04 + 06 + 10 + 13 ─▶ 14-card-issuing        (v2)
+                    02 + 11 + 14 ─▶ 15-card-settlement     (v2)
 ```
 
 | # | Split | The one idea it teaches |
@@ -190,6 +191,7 @@ groups can genuinely be worked concurrently.
 | **12** | `hot-accounts` | The contention pattern sharding does not fix — one account taking thousands of writes. SQS FIFO per-account serialization above an already-correct write path. |
 | **13** | `observability-audit` | Correlation IDs across every hop, an immutable audit store *independent of* the ledger table, a degradation ladder enforced twice, and a coverage audit that fails the build. |
 | **14** | `card-issuing` *(v2)* | A card authorization is a decision made in milliseconds, then honoured for days: a hold placed under the wallet's own sorted lock, and clearings treated as obligations that always post — a shortfall goes to `suspense`, never to a decline. |
+| **15** | `card-settlement` *(v2)* | Proving the network paid what the ledger says. A third rail on split 11's pipeline, matched on `network_txn_id`: each line settles `card_settlement` into `payout_clearing` with interchange booked as revenue, and any gap parks in suspense, so a file's cash legs always equal its declared net. |
 
 ---
 

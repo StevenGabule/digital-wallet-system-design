@@ -1,4 +1,5 @@
-/** Split 11 — the reconciliation edge: finance-ops routes plus the two cron entry points. */
+/** Split 11 — the reconciliation edge: finance-ops routes plus the cron entry points (split 15
+ *  adds the card_issuing rail to the nightly ingest and the unsettled-card sweep). */
 import { disposeConfig, getConfig } from '@app/config';
 import { initConfig } from '@app/config';
 import { log, newId, runWithContext, startMetricsEmitter } from '@app/core';
@@ -7,6 +8,7 @@ import { closePool } from '@app/db';
 import { buildServer } from '@app/http';
 import {
   reconRoutes, runDriftCheck, runNightlyIngest, sweepAgedBreaks, sweepStalePending,
+  sweepUnsettledCardTransactions,
 } from '@app/reconciliation';
 
 await initConfig();
@@ -30,6 +32,9 @@ const tick = setInterval(() => {
     }
     await sweepStalePending({ asOf: new Date() }).catch((err: unknown) =>
       log.error({ err }, 'stale-pending sweep failed'));
+    // Split 15 §6.4: card movements the network's report has not settled in time.
+    await sweepUnsettledCardTransactions({ asOf: new Date() }).catch((err: unknown) =>
+      log.error({ err }, 'unsettled-card sweep failed'));
     await sweepAgedBreaks({ asOf: new Date() }).catch((err: unknown) =>
       log.error({ err }, 'aged-break sweep failed'));
   });
