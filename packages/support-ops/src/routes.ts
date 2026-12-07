@@ -30,9 +30,10 @@ const inTx = <T>(fn: (tx: Tx) => Promise<T>): Promise<T> =>
   withTransaction(fn, { isolation: 'serializable' });
 
 /** §6.10: agents are principals whose userId matches ^agt_. Scope alone is not enough.
+ *  Several scopes are ANDed, as in requireScopes: a route that needs two capabilities needs both.
  *  Exported for 16's chargeback routes (plan D4), which services/support mounts beside these. */
-export function requireAgent(scope: Scope) {
-  const scopeCheck = requireScopes(scope);
+export function requireAgent(...scopes: [Scope, ...Scope[]]) {
+  const scopeCheck = requireScopes(...scopes);
   return [
     scopeCheck,
     async (request: Parameters<typeof requireAuth>[0]): Promise<void> => {

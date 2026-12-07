@@ -238,11 +238,15 @@ transaction, and every route with a body mounts `panGuard()`.
 
 | Route | Scope | Request | Response | Errors |
 |---|---|---|---|---|
-| `POST /support/disputes/:id/chargeback` | `support:dispute:write` | `{ amountCents?, reason }`; `Idempotency-Key` required | `201 { chargebackId, status, amountCents, requiresApproval }`. `status` is `filed` when it executed at once; `amountCents` is the chargeable amount when the request omits it | `409 not_a_card_dispute`, `409 dispute_not_under_review`, `409 already_charged_back`, `409 chargeback_exceeds_capture`, `409 chargeback_window_expired`, `422 chargeback_declined`, `503 system_read_only`, `503 card_processor_unavailable` |
+| `POST /support/disputes/:id/chargeback` | `support:dispute:write` and `support:reversal:request` | `{ amountCents?, reason }`; `Idempotency-Key` required | `201 { chargebackId, status, amountCents, requiresApproval }`. `status` is `filed` when it executed at once; `amountCents` is the chargeable amount when the request omits it | `409 not_a_card_dispute`, `409 dispute_not_under_review`, `409 already_charged_back`, `409 chargeback_exceeds_capture`, `409 chargeback_window_expired`, `422 chargeback_declined`, `503 system_read_only`, `503 card_processor_unavailable` |
 | `POST /support/card-chargebacks/:id/approve` | `support:reversal:approve` | `Idempotency-Key` required | `200 { chargebackId, status: 'filed', networkCaseId }` | `403 self_approval_forbidden`, `409 request_not_pending`, `409 request_expired`, `409 chargeback_exceeds_capture`, `422 chargeback_declined`, `503 system_read_only`, `503 card_processor_unavailable` |
 | `POST /support/card-chargebacks/:id/reject` | `support:reversal:approve` | `{ reason }` | `200 { chargebackId, status: 'rejected' }` | `409 request_not_pending` |
 | `GET /support/card-chargebacks` | `support:dispute:read` | `?status=&cursor=` | `200 { chargebacks, nextCursor }` | — |
 | `GET /support/card-chargebacks/:id` | `support:dispute:read` | — | `200 { chargeback, dispute, movements }` | — |
+
+The request route needs both scopes. Below the four-eyes threshold a request files at once and
+credits the wallet, which is money movement: 10 keeps that behind `support:reversal:request`, apart
+from dispute work (plan V11).
 
 A `503 card_processor_unavailable` leaves the request `approved`, and the tick files it (§6.3); the
 agent does not retry by hand. `409 chargeback_exceeds_capture` carries

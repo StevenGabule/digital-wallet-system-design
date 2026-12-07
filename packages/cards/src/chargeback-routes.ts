@@ -31,9 +31,11 @@ function bodyOf(body: unknown): Record<string, unknown> {
 
 export function chargebackRoutes(deps: ChargebackDeps): FastifyPluginAsync {
   return async (fastify) => {
+    // Below the four-eyes threshold a request files at once and credits the wallet, so it needs
+    // 10's money-moving capability (reversal:request) as well as dispute work (plan V11).
     fastify.post(
       '/support/disputes/:id/chargeback',
-      { preHandler: [...requireAgent('support:dispute:write'), panGuard(), idempotent()] },
+      { preHandler: [...requireAgent('support:dispute:write', 'support:reversal:request'), panGuard(), idempotent()] },
       async (request, reply) => {
         const p = requireAuth(request);
         const { id } = request.params as IdParams;
