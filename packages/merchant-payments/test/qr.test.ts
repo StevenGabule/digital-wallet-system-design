@@ -15,6 +15,8 @@ beforeAll(async () => {
     AUTH_JWT_SECRET: 'x'.repeat(32),
     QR_SIGNING_SECRET: 'qr-test-secret-0123456789abcdefgh',
     KYC_FINGERPRINT_KEY: 'x'.repeat(32),
+    RAIL_WEBHOOK_SECRET: 'x'.repeat(32),
+    CARD_ISSUING_WEBHOOK_SECRET: 'x'.repeat(32),
   });
 });
 

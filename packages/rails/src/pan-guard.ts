@@ -37,7 +37,13 @@ export function containsLuhnValidPan(text: string): boolean {
   return false;
 }
 
-function scan(value: unknown, path: string): string | undefined {
+/**
+ * The PATH of the first Luhn-valid PAN in a parsed value — never the value — or undefined.
+ * Scans parsed values, so it sees what a raw-bytes scan cannot: a digit behind a JSON escape
+ * (`\u0034`) or a number in exponent form (14 plan V8). Object keys are scanned too, BEFORE
+ * they can join a path: a PAN-bearing key would otherwise be logged by the guard refusing it.
+ */
+export function findPanPath(value: unknown, path = ''): string | undefined {
   if (typeof value === 'string') {
     return containsLuhnValidPan(value) ? path : undefined;
   }
@@ -46,14 +52,15 @@ function scan(value: unknown, path: string): string | undefined {
   }
   if (Array.isArray(value)) {
     for (const [i, v] of value.entries()) {
-      const hit = scan(v, `${path}[${i}]`);
+      const hit = findPanPath(v, `${path}[${i}]`);
       if (hit !== undefined) return hit;
     }
     return undefined;
   }
   if (typeof value === 'object' && value !== null) {
     for (const [k, v] of Object.entries(value)) {
-      const hit = scan(v, path === '' ? k : `${path}.${k}`);
+      if (containsLuhnValidPan(k)) return path === '' ? '(key)' : `${path}.(key)`;
+      const hit = findPanPath(v, path === '' ? k : `${path}.${k}`);
       if (hit !== undefined) return hit;
     }
   }
@@ -62,8 +69,8 @@ function scan(value: unknown, path: string): string | undefined {
 
 export function panGuard(): preHandlerHookHandler {
   return async function panGuardHandler(request): Promise<void> {
-    const bodyHit = scan(request.body, 'body');
-    const queryHit = bodyHit ?? scan(request.query, 'query');
+    const bodyHit = findPanPath(request.body, 'body');
+    const queryHit = bodyHit ?? findPanPath(request.query, 'query');
     if (queryHit !== undefined) {
       log.warn({ path: queryHit }, 'pan-like value rejected'); // the PATH, never the value
       throw new AppError({

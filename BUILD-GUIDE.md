@@ -65,7 +65,8 @@ npm run infra:up
 ```
 
 This copies `.env.example` to `.env` if you don't have one, then runs
-`docker compose up -d --wait`. The `--wait` matters: it blocks until every container reports
+`docker compose up -d --wait`. It never edits an existing `.env`: when a later change adds a required
+variable, startup fails naming it, and you copy that line from `.env.example` by hand. The `--wait` matters: it blocks until every container reports
 *healthy*, not merely *started*.
 
 Four containers come up on **deliberately non-default ports**, so a Postgres or Redis already
@@ -115,7 +116,7 @@ npm run verify
 ```
 
 The full gate: typecheck → lint → smoke → the entire test suite → coverage audit. Expect
-**143 test files, 1333 tests**, and an exit code of `0`.
+**145 test files, 1347 tests**, and an exit code of `0`.
 
 This takes a few minutes. The integration tests run against the live Compose stack — there
 are no mocks for infrastructure anywhere in this project. A test that passes here passes

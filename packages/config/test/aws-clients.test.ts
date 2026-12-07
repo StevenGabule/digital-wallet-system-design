@@ -18,6 +18,8 @@ const BASE: NodeJS.ProcessEnv = {
   AUTH_JWT_SECRET: 'x'.repeat(32),
   QR_SIGNING_SECRET: 'x'.repeat(32),
   KYC_FINGERPRINT_KEY: 'x'.repeat(32),
+  RAIL_WEBHOOK_SECRET: 'x'.repeat(32),
+  CARD_ISSUING_WEBHOOK_SECRET: 'x'.repeat(32),
 };
 const LOCAL: NodeJS.ProcessEnv = { ...BASE, AWS_ENDPOINT_URL: 'http://127.0.0.1:54567' };
 

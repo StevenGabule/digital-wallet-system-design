@@ -5,7 +5,7 @@
  * Both are idempotent on `cardId`, like a real processor called with an idempotency key: a
  * retried provision returns the card it already made.
  */
-import { createHash } from 'node:crypto';
+import { createHmac } from 'node:crypto';
 import { getConfig } from '@app/config';
 import { log } from '@app/core';
 import type { CardForm, CardIssuingProcessor, ProvisionedCard } from './types.ts';
@@ -14,11 +14,18 @@ const B32 = '0123456789abcdefghjkmnpqrstvwxyz';
 
 /**
  * Deterministic per card id: the same id always yields the same token, last4 and expiry.
+ * KEYED, because the card id is public (every card response carries it) and the token must
+ * not be computable from it (plan V8): an HMAC under the secret the processor already shares
+ * with us, behind a label no webhook signature can take (those sign `${t}.${body}`, t all
+ * digits). A real processor mints random tokens; only these stand-ins derive them.
+ *
  * The token is base32, never hex — it rides inside every webhook body, and a hex run is
  * digit-heavy enough to trip the webhook's Luhn scan now and then (see network-driver.ts).
  */
 function cardDetailsFor(cardId: string): ProvisionedCard {
-  const digest = createHash('sha256').update(cardId).digest();
+  const digest = createHmac('sha256', getConfig().cardIssuing.webhookSecret)
+    .update(`card-issuing:processor-token:v1:${cardId}`)
+    .digest();
   const n = digest.readUInt32BE(0);
   const year = new Date().getUTCFullYear() + 3;
   let token = '';

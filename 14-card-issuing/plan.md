@@ -32,7 +32,7 @@ registry text for `wallet:write` names cards. No new scope, so no token-issuance
 
 **D6 — config.** `cardIssuing: { processor: 'log' | 'simulated', webhookSecret }` from
 `CARD_ISSUING_PROCESSOR` and `CARD_ISSUING_WEBHOOK_SECRET` (a `secretsmanager:` reference resolves
-like 04's rail secret). A separate secret, not 04's: a leaked ACH-partner secret must not be able to
+like 04's rail secret; required with no default since V8). A separate secret, not 04's: a leaked ACH-partner secret must not be able to
 forge a card clearing.
 
 **D7 — decline by rollback.** §6.2 is implemented with a thrown `CardDecline`: `withTransaction` rolls
@@ -122,3 +122,25 @@ load made the window land on a drain. The fix is test-only:
 by `14-card-issuing`. 0028 replaces the pin with a shape check (`NN-name`). Membership stays where the
 manifest is: `KNOWN_SPLITS` and the coverage test that fails a claim naming an unknown split. Like
 0022, it takes the global-DDL advisory lock and is a no-op for every per-schema runner after the first.
+
+**V8 — three fixes from the security review of the merged split (PR #3).** All three were real; the
+new tests reproduced each before the fix.
+
+- **The webhook secrets had defaults.** `CARD_ISSUING_WEBHOOK_SECRET` fell back to a constant in the
+  source tree, copied from 04's `RAIL_WEBHOOK_SECRET`. A deploy that forgot the variable would
+  accept forged clearings and refunds signed with a public string. Both are now required, with no
+  default and the 32-character floor, the posture 02 set for `QR_SIGNING_SECRET`. 04's spec
+  (§6.11) never listed a default, so the code now matches it. `.env.example` carries both, and an
+  existing `.env` must add them by hand.
+- **The PAN scan read bytes, not values.** A JSON escape (`\u0034…`) or an exponent-form number
+  hides a digit run from the raw-bytes scan, and `JSON.parse` hands back a PAN that would be stored
+  in `merchant_name`. The webhook now also scans every parsed value and key, using 04's walker,
+  exported as `findPanPath`. That walker now scans object keys too, before a key can join the path
+  it logs.
+- **The stand-in processors derived the token from the card id.** The id is public, so anyone could
+  compute the token. It is now an HMAC under the card-issuing secret, behind its own label. It is
+  still deterministic per card id, so a retried provision returns the same card.
+
+A `contains_pan_like` CHECK on `merchant_name` was considered and not added. Unlike the app scan, the
+SQL function has no Luhn test, so it would refuse a legitimate descriptor with a long digit run.
+That would break "a clearing always posts" (§6.5).

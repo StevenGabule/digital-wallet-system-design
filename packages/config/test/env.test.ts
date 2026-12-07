@@ -17,6 +17,8 @@ const MINIMAL: NodeJS.ProcessEnv = {
   AUTH_JWT_SECRET: 'x'.repeat(32),
   QR_SIGNING_SECRET: 'x'.repeat(32),
   KYC_FINGERPRINT_KEY: 'x'.repeat(32),
+  RAIL_WEBHOOK_SECRET: 'x'.repeat(32),
+  CARD_ISSUING_WEBHOOK_SECRET: 'x'.repeat(32),
 };
 
 // Every test starts from an uninitialized process: initConfig is memoized, so a leftover
@@ -80,6 +82,30 @@ describe('AUTH_JWT_SECRET length floor (§12.16)', () => {
     const cfg = await resetConfig({ ...MINIMAL, AUTH_JWT_SECRET: value });
     expect(cfg.auth.jwtSecret).toBe(value);
     expect(value.length).toBeGreaterThanOrEqual(32);
+  });
+});
+
+// 14 plan V8: both webhook secrets are required — no default, same floor. A defaulted webhook
+// secret is a constant from the source tree signing messages that move money.
+describe.each([
+  ['RAIL_WEBHOOK_SECRET', (c: Awaited<ReturnType<typeof resetConfig>>) => c.rails.webhookSecret],
+  ['CARD_ISSUING_WEBHOOK_SECRET', (c: Awaited<ReturnType<typeof resetConfig>>) => c.cardIssuing.webhookSecret],
+] as const)('%s is required, with the §12.16 floor', (name, field) => {
+  it('missing throws and names it — there is no default to fall back to', async () => {
+    const { [name]: _omit, ...env } = MINIMAL;
+    await expect(initConfig(env)).rejects.toThrow(new RegExp(`${name} is required`));
+  });
+
+  it('shorter than 32 characters is refused', async () => {
+    await expect(initConfig({ ...MINIMAL, [name]: 'x'.repeat(31) })).rejects.toThrow(new RegExp(name));
+  });
+
+  it('.env.example ships a value that clears the floor, and it lands in its own field', async () => {
+    // A clean checkout's .env is a copy of .env.example (infra:up), so CI boots on this value.
+    const example = readFileSync(new URL('../../../.env.example', import.meta.url), 'utf8');
+    const value = example.split('\n').find((l) => l.startsWith(`${name}=`))?.slice(name.length + 1) ?? '';
+    expect(value.length).toBeGreaterThanOrEqual(32);
+    expect(field(await resetConfig({ ...MINIMAL, [name]: value }))).toBe(value);
   });
 });
 
