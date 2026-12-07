@@ -189,7 +189,7 @@ processor token, and no response returns the token.
 | `POST /v1/cards/:id/cancel` | `{ reason }`; terminal; open authorizations stay open — the merchant may still clear them |
 | `PUT /v1/cards/:id/controls` | `{ perTransactionLimitCents?, dailyLimitCents?, blockedCategories? }` |
 | `GET /v1/cards/:id/authorizations` | the "pending card transactions" view; `?status=approved` |
-| `POST /webhooks/card-issuing` | `X-Issuing-Signature: t=…,v1=…` over the raw bytes with `CARD_ISSUING_WEBHOOK_SECRET` — a secret of its own, because a forged authorization or clearing moves money. 64 KiB cap |
+| `POST /webhooks/card-issuing` | `X-Issuing-Signature: t=…,v1=…` over the raw bytes with `CARD_ISSUING_WEBHOOK_SECRET` — a secret of its own, because a forged authorization or clearing moves money; required, with no default. 64 KiB cap |
 
 Route classes (13 §6.4): `/v1/cards*` is `mutation_nonfinancial` — issuing or freezing a card moves no
 money. The webhook is under `/webhooks`, a `correction` the edge never blocks; read-only handling is
@@ -211,7 +211,7 @@ decline on sight — the safe direction.
 ### 6.2 The authorization decision
 
 ```
-receive → verify signature over raw bytes → size cap → Luhn scan → parse
+receive → verify signature over raw bytes → size cap → Luhn scan → parse → Luhn scan of every value and key
   ↳ already answered (provider_event_id)? → the stored outcome, byte-identical
 pre-checks (no transaction): card by token, status, expiry, currency, MCC, per-transaction limit
 risk: assessWithDeadline(06, action 'card_authorization')     ← before any transaction (02's rule)
@@ -326,7 +326,8 @@ release) is still answered. 13's database guard stays the backstop.
 ### 6.7 PAN safety
 
 Nothing in this split can hold a PAN. Processor tokens are `token_ref`; every id column carries a
-prefix CHECK or a 04 allow-list entry naming its guard; every webhook body is Luhn-scanned before
+prefix CHECK or a 04 allow-list entry naming its guard; every webhook body is Luhn-scanned, as raw bytes before
+it is parsed and as values and keys after (an escape such as `\u0034` hides a digit from the bytes), before
 anything is stored. The token is redacted from logs (04's `railLogRedaction` already covers
 `processorToken`).
 

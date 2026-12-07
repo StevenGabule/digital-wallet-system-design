@@ -429,6 +429,34 @@ export async function buildConfig(
     );
   }
 
+  // Webhook secrets (04 §6.11, 14 §5): required, no default, same floor. A webhook secret that
+  // falls back to a constant in the source tree is an unsigned webhook wearing a signature, and
+  // both of these sign messages that move money — an ACH settlement or return, a card clearing
+  // or refund. 04 and 14 shipped dev defaults here until 14's security review (14 plan V8).
+  // Each keeps its own secret (14 plan D6). Production sets a secretsmanager reference.
+  const railWebhookSecret = await resolveSecretValue(
+    str(source, 'RAIL_WEBHOOK_SECRET'),
+    region,
+    endpointUrl,
+    options.resolveSecret,
+  );
+  if (railWebhookSecret.length < MIN_JWT_SECRET_LENGTH) {
+    throw new ConfigError(
+      `RAIL_WEBHOOK_SECRET must be at least ${MIN_JWT_SECRET_LENGTH} characters, got ${railWebhookSecret.length}`,
+    );
+  }
+  const cardIssuingWebhookSecret = await resolveSecretValue(
+    str(source, 'CARD_ISSUING_WEBHOOK_SECRET'),
+    region,
+    endpointUrl,
+    options.resolveSecret,
+  );
+  if (cardIssuingWebhookSecret.length < MIN_JWT_SECRET_LENGTH) {
+    throw new ConfigError(
+      `CARD_ISSUING_WEBHOOK_SECRET must be at least ${MIN_JWT_SECRET_LENGTH} characters, got ${cardIssuingWebhookSecret.length}`,
+    );
+  }
+
   return deepFreeze({
     ...draft,
     rails: {
@@ -437,13 +465,7 @@ export async function buildConfig(
       clock: oneOf(source, 'CLOCK', ['system', 'test'] as const, 'system'),
       webhookBaseUrl:
         source.RAIL_WEBHOOK_BASE_URL === '' ? undefined : source.RAIL_WEBHOOK_BASE_URL,
-      // Local default (plan: no .env ripple); production overrides with a secretsmanager ref.
-      webhookSecret: await resolveSecretValue(
-        str(source, 'RAIL_WEBHOOK_SECRET', 'dev-only-rail-webhook-secret-0123456789'),
-        region,
-        endpointUrl,
-        options.resolveSecret,
-      ),
+      webhookSecret: railWebhookSecret,
       settlementBucket: str(source, 'SETTLEMENT_BUCKET', 'wallet-settlement-files'),
       odfiRouting: str(source, 'ODFI_ROUTING', '021000021'),
       odfiName: str(source, 'ODFI_NAME', 'EXAMPLE ODFI BANK'),
@@ -452,13 +474,7 @@ export async function buildConfig(
     },
     cardIssuing: {
       processor: oneOf(source, 'CARD_ISSUING_PROCESSOR', ['log', 'simulated'] as const, 'log'),
-      // Local default, exactly like 04's rail secret; production sets a secretsmanager ref.
-      webhookSecret: await resolveSecretValue(
-        str(source, 'CARD_ISSUING_WEBHOOK_SECRET', 'dev-only-card-issuing-webhook-secret-0123456789'),
-        region,
-        endpointUrl,
-        options.resolveSecret,
-      ),
+      webhookSecret: cardIssuingWebhookSecret,
     },
     kyc: {
       provider: kycImpl(source, 'KYC_PROVIDER'),

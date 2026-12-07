@@ -10,6 +10,8 @@ const ENV: NodeJS.ProcessEnv = {
   AUTH_JWT_SECRET: 'test-secret-that-is-at-least-32-chars',
   QR_SIGNING_SECRET: 'test-secret-that-is-at-least-32-chars',
   KYC_FINGERPRINT_KEY: 'test-secret-that-is-at-least-32-chars',
+  RAIL_WEBHOOK_SECRET: 'test-secret-that-is-at-least-32-chars',
+  CARD_ISSUING_WEBHOOK_SECRET: 'test-secret-that-is-at-least-32-chars',
 };
 
 const USER = newId('usr');

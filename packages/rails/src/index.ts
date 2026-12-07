@@ -19,7 +19,7 @@ export {
 } from './reader.ts';
 export { RAIL_SIGNATURE_TOLERANCE_SEC, verifyRailSignature } from './signature.ts';
 export { signRailWebhook } from './sim/pump.ts';
-export { containsLuhnValidPan, luhnValid, panGuard, railLogRedaction } from './pan-guard.ts';
+export { containsLuhnValidPan, findPanPath, luhnValid, panGuard, railLogRedaction } from './pan-guard.ts';
 export {
   generateBankReturnFile,
   generateBankSettlementReport,

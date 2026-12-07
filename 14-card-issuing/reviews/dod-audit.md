@@ -25,7 +25,8 @@ found while building). Test names are the Vitest `suite > name` form the coverag
      and the same key with a different body is a 422;
    - a processor failure commits nothing and releases the key, so the retry issues;
    - another user's card is a 404 on every route;
-   - the token never appears in any view.
+   - the token never appears in any view;
+   - the token cannot be computed from the public card id (`processor.test.ts`, V8).
 
    **Met.**
 3. **§6.2's decision, with every §6.3 code tested, and stored answers on redelivery.**
@@ -69,11 +70,13 @@ found while building). Test names are the Vitest `suite > name` form the coverag
    **Met.**
 7. **The webhook verifies the signature over raw bytes, with its own secret.** The route keeps the raw
    buffer, and Fastify's 64 KiB `bodyLimit` refuses a larger body before it is read. Signature
-   verification runs first on the bytes, before the PAN scan and before JSON parsing.
+   verification runs first on the bytes, before the PAN scan and before JSON parsing. After the
+   parse, every value and key is scanned again (V8). The secret is required, with no default (V8).
    `webhook.int.test.ts`:
    - unsigned, tampered, wrong-secret and stale messages are 401 and touch nothing;
    - an oversized body is a 413;
    - a PAN anywhere in the body is a 422 and the body is never parsed or stored;
+   - a PAN hidden behind a JSON escape (`\u0034…`) is a 422 too, and nothing is stored;
    - the same event id with a different body is a 422, and the first answer stands.
 
    **Met.**
@@ -136,6 +139,9 @@ Two more were found while building:
 - **V6:** a test-only isolation fix in 13's and 10's audit tests, plus a by-construction guard.
 - **V7:** migration 0028 widens 13's coverage CHECK.
 
+The security review of the merged split (V8) changed two more in 04: `RAIL_WEBHOOK_SECRET` is now
+required like 14's secret, and 04's PAN walker is exported as `findPanPath` and scans object keys too.
+
 ## Verification record
 
 - **First full `npm run verify`: two failures, both now fixed.**
@@ -155,3 +161,8 @@ Two more were found while building:
   13's pinned split CHECK (V7). After 0028 it passes: 42 requirements, 0 gaps.
 - **Final `npm run verify`** (typecheck, lint, smoke, full suite, coverage audit) on the final tree:
   **exit 0, 143 files, 1333/1333 tests, coverage audit ok (42 requirements, 0 gaps).**
+- **Security review of the merged split (V8).** A new test reproduced each of the three findings
+  before its fix. The first full run afterwards failed one test outside this change's code path:
+  05's cash-out F5 saga was still `reserved` after its fixed three ticks. It passed three runs out
+  of three alone, and it had not failed in any earlier saved run. The re-run on the final tree:
+  **exit 0, 145 files, 1347/1347 tests, coverage audit ok (42 requirements, 0 gaps).**

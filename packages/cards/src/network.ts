@@ -30,7 +30,7 @@ import {
   type RiskGate,
 } from '@app/ledger';
 import { enqueueEvent } from '@app/outbox';
-import { containsLuhnValidPan, type RailClock, SystemRailClock, verifyRailSignature } from '@app/rails';
+import { containsLuhnValidPan, findPanPath, type RailClock, SystemRailClock, verifyRailSignature } from '@app/rails';
 import { AUTH_COLUMNS, type AuthorizationRow, CARD_COLUMNS, type CardRow, lockCard } from './repo.ts';
 import {
   cardStateDecline,
@@ -177,8 +177,9 @@ export function parseNetworkMessage(o: Record<string, unknown>): NetworkMessage 
 
 /**
  * §5 / §6.7. Signature over the RAW bytes first — a JSON round-trip's HMAC is a different
- * HMAC — then the PAN scan over the whole body, then the parse. Nothing above the dedupe
- * touches a table.
+ * HMAC — then the PAN scan over the whole body, then the parse, then the same scan over every
+ * parsed value and key: a JSON escape (`\u0034`) hides a digit from the bytes, not from the
+ * value that would be stored (plan V8). Nothing above the dedupe touches a table.
  */
 export async function receiveNetworkMessage(
   raw: { rawBody: Buffer; signatureHeader: string },
@@ -211,6 +212,11 @@ export async function receiveNetworkMessage(
     parsed = JSON.parse(text);
   } catch {
     throw malformed('unparseable body');
+  }
+  const panPath = findPanPath(parsed);
+  if (panPath !== undefined) {
+    log.error({ reasonCode: 'pan_shaped_content', path: panPath }, 'PAN-shaped card network webhook rejected after parse');
+    throw new AppError({ code: 'pan_shaped_content', httpStatus: 422, message: 'rejected' });
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw malformed('body must be an object');
   const message = parseNetworkMessage(parsed as Record<string, unknown>);

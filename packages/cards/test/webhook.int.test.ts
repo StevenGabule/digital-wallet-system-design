@@ -95,6 +95,18 @@ describe('the card webhook edge (§6.7)', () => {
     expect(await touched()).toBe(0);
   });
 
+  it('a PAN hidden behind a JSON escape is refused too (422): the parsed values are scanned again', async () => {
+    const holder = await cardholder(db, 10_000);
+    const { token } = await issued(db, holder);
+    const msg = await network.authorize(token, { amountCents: 100, merchantName: 'SHOP' });
+    // "\u0034" is "4": the raw bytes carry the run 0034111…, which fails Luhn, and JSON.parse
+    // hands back SHOP 4111111111111111 — which would land in merchant_name.
+    const raw = JSON.stringify(msg.message).replace('"SHOP"', '"SHOP \\u0034111111111111111"');
+    expect(raw).toContain('\\u0034');
+    expect(await send(await network.sign(msg.message, raw))).toMatchObject({ status: 422, code: 'pan_shaped_content' });
+    expect(await touched()).toBe(0);
+  });
+
   it('the same event id with a different body is refused (422), and the first answer stands', async () => {
     const holder = await cardholder(db, 10_000);
     const { token } = await issued(db, holder);
