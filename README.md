@@ -16,7 +16,7 @@ Backend and API only. No mobile or web client.
 |---|---|
 | Splits | **15 / 15** closed — the thirteen of v1, plus card issuing (14) and card settlement (15), the first two v2 splits |
 | Requirements | **43 / 43** discharged, **0 gaps** — each mapped to a named passing test in [`infra/coverage/requirements.yaml`](infra/coverage/requirements.yaml) |
-| Tests | **1397 passing** across 149 files — 35.8k lines of source against 28.9k lines of test |
+| Tests | **1401 passing** across 149 files — 35.8k lines of source against 29.0k lines of test |
 | Gate | `npm run verify` → typecheck + lint + smoke + full suite + coverage audit, exit 0 |
 
 Integration tests run against the live Docker stack. There are no mocks for infrastructure

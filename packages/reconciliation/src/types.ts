@@ -116,6 +116,13 @@ export class FileTruncated extends AppError {
   }
 }
 
+/** Split 15 plan V5: an issuer report without a valid signature is refused before parsing. */
+export class FileUnauthenticated extends AppError {
+  constructor(message: string) {
+    super({ code: 'settlement_file_unauthenticated', httpStatus: 422, message });
+  }
+}
+
 /** Not an error at the HTTP edge — carries the prior result for the no_op reply. */
 export class FileAlreadyIngested extends AppError {
   readonly prior: IngestResult;

@@ -154,6 +154,35 @@ describe('§9 the legality table and immutability', () => {
     expect(rows[0]?.state).toBe('open');
   });
 
+  it("match_to_expectation names an expectation on the break's own rail: another rail's is a 422 and moves nothing (split 15 V5)", async () => {
+    const b = await orphanBreak(700); // bank_ach
+    const card = await pendingTopup(db, { amount: 700, rail: 'card_network' });
+    await expect(run(() => resolveBreak({
+      breakId: b.breakId, action: 'match_to_expectation', actorId: newId('agt'),
+      expectedVersion: b.version, targetRefId: card.refId, note: 'wrong rail',
+    }))).rejects.toMatchObject({ code: 'resolution_action_invalid_for_class' });
+
+    // Over the four-eyes threshold, too: refused at proposal, never parked for a second operator.
+    const big = await orphanBreak(150_000);
+    const bigCard = await pendingTopup(db, { amount: 150_000, rail: 'card_network' });
+    const suspenseBefore = (await balances(db, [SUSPENSE]))[SUSPENSE];
+    await expect(run(() => resolveBreak({
+      breakId: big.breakId, action: 'match_to_expectation', actorId: newId('agt'),
+      expectedVersion: big.version, targetRefId: bigCard.refId, note: 'wrong rail',
+    }))).rejects.toMatchObject({ code: 'resolution_action_invalid_for_class' });
+
+    const { rows } = await db.pool.query<{ state: string }>(
+      `SELECT state FROM recon_breaks WHERE id = ANY($1) ORDER BY id`, [[b.breakId, big.breakId]]);
+    expect(rows.map((r) => r.state)).toEqual(['open', 'open']);
+    const { rows: exps } = await db.pool.query<{ state: string }>(
+      `SELECT state FROM settlement_expectations WHERE ref_id = ANY($1)`, [[card.refId, bigCard.refId]]);
+    expect(exps.map((e) => e.state)).toEqual(['open', 'open']);
+    expect((await balances(db, [card.walletId, bigCard.walletId]))).toEqual({
+      [card.walletId]: { balance: 0, pending: 700 }, [bigCard.walletId]: { balance: 0, pending: 150_000 },
+    });
+    expect((await balances(db, [SUSPENSE]))[SUSPENSE]).toEqual(suspenseBefore);
+  });
+
   it('resolutions are immutable: UPDATE and DELETE error loudly (plan D6)', async () => {
     const b = await orphanBreak(400);
     await run(() => resolveBreak({

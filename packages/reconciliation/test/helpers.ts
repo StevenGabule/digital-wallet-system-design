@@ -136,10 +136,12 @@ export function cardFile(rows: string[]): Buffer {
 }
 
 let keySeq = 0;
-export async function uploadFile(bytes: Buffer): Promise<{ bucket: string; key: string }> {
+export async function uploadFile(
+  bytes: Buffer, metadata?: Record<string, string>,
+): Promise<{ bucket: string; key: string }> {
   const bucket = getConfig().rails.settlementBucket;
   const key = `test/recon/${process.pid}-${Date.now()}-${(keySeq += 1)}.csv`;
-  await s3().send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: bytes }));
+  await s3().send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: bytes, Metadata: metadata }));
   return { bucket, key };
 }
 

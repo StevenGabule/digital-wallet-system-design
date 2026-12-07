@@ -116,7 +116,7 @@ npm run verify
 ```
 
 The full gate: typecheck → lint → smoke → the entire test suite → coverage audit. Expect
-**149 test files, 1397 tests**, and an exit code of `0`.
+**149 test files, 1401 tests**, and an exit code of `0`.
 
 This takes a few minutes. The integration tests run against the live Compose stack — there
 are no mocks for infrastructure anywhere in this project. A test that passes here passes
