@@ -15,7 +15,7 @@ export interface AuditRecordInput {
   actorScopes: readonly string[];
   actorIp?: string;
   action: string;
-  subjectKind: 'dispute' | 'reversal_request' | 'freeze' | 'suspense_position' | 'account';
+  subjectKind: 'dispute' | 'reversal_request' | 'freeze' | 'suspense_position' | 'account' | 'card_chargeback';
   subjectId: string;
   before: unknown | null;
   after: unknown | null;

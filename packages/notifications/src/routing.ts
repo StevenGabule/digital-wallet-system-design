@@ -32,6 +32,9 @@ const ROUTING: Readonly<Record<NotificationKind, Readonly<Record<NotificationCha
   // Split 14 (plan D9): a card decision is something the holder is standing at a till for.
   card_authorized: { in_app: 'always', push: 'if_enabled', sms: 'no', email: 'no' },
   card_declined: { in_app: 'always', push: 'if_enabled', sms: 'no', email: 'no' },
+  // Split 16 (plan D18): the network's two answers on a cardholder's dispute.
+  card_chargeback_credited: { in_app: 'always', push: 'if_enabled', sms: 'no', email: 'if_enabled' },
+  card_chargeback_represented: { in_app: 'always', push: 'if_enabled', sms: 'no', email: 'if_enabled' },
 };
 
 function enabled(channel: NotificationChannel, prefs: NotificationPreferences): boolean {

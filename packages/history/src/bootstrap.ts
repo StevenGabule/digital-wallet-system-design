@@ -37,6 +37,10 @@ export const INDEXED_TYPES: readonly string[] = [
   // not indexed — a pending card purchase is the cards API's view, not a history row.
   'card.purchase.captured',
   'card.refund.posted',
+  // Split 16 (plan D18): the chargeback credit and the representment debit, each a posted
+  // card movement with its own header.
+  'card.issuer_chargeback.filed',
+  'card.issuer_chargeback.represented',
 ];
 
 /** The notified event types (plan D3). */
@@ -53,6 +57,8 @@ export const NOTIFIED_TYPES: readonly string[] = [
   'statement.ready',
   // Split 14 (plan D9): the cardholder hears about every decision and every refund.
   'card.authorization.approved', 'card.authorization.declined', 'card.refund.posted',
+  // Split 16 (plan D18).
+  'card.issuer_chargeback.filed', 'card.issuer_chargeback.represented',
 ];
 
 async function queueArn(queueUrl: string): Promise<string> {

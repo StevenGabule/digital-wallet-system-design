@@ -8,7 +8,13 @@
 import { createHmac } from 'node:crypto';
 import { getConfig } from '@app/config';
 import { log } from '@app/core';
-import type { CardForm, CardIssuingProcessor, ProvisionedCard } from './types.ts';
+import type {
+  CardForm,
+  CardIssuingProcessor,
+  FileChargebackAnswer,
+  FileChargebackRequest,
+  ProvisionedCard,
+} from './types.ts';
 
 const B32 = '0123456789abcdefghjkmnpqrstvwxyz';
 
@@ -39,7 +45,31 @@ function cardDetailsFor(cardId: string): ProvisionedCard {
   };
 }
 
+const LETTERS = 'abcdefghijklmnopqrstuvwxyz';
+
+/**
+ * Split 16 (plan D10): the stand-ins' filing answer, deterministic per chargeback id and keyed
+ * like `cardDetailsFor`. LETTERS ONLY (review P3): `file()` scans the answer with findPanPath,
+ * and a base32 digest now and then holds a Luhn-valid digit run, which would block that one
+ * chargeback on every re-drive. A string with no digits cannot look like a PAN.
+ */
+function chargebackAnswerFor(chargebackId: string): { networkCaseId: string; networkTxnId: string } {
+  const digest = createHmac('sha256', getConfig().cardIssuing.webhookSecret)
+    .update(`card-issuing:chargeback:v1:${chargebackId}`)
+    .digest();
+  let caseId = '';
+  for (const b of digest.subarray(0, 16)) caseId += LETTERS.charAt(b % 26);
+  let txnId = '';
+  for (const b of digest.subarray(16, 32)) txnId += LETTERS.charAt(b % 26);
+  return { networkCaseId: `cbcase_${caseId}`, networkTxnId: `cbtxn_${txnId}` };
+}
+
 export class LogCardIssuingProcessor implements CardIssuingProcessor {
+  async fileChargeback(req: FileChargebackRequest): Promise<FileChargebackAnswer> {
+    log.info({ chargebackId: req.chargebackId, amountCents: req.amountCents }, 'log processor: chargeback filed');
+    return { accepted: true, ...chargebackAnswerFor(req.chargebackId), respondByAt: null };
+  }
+
   async provisionCard(req: { cardId: string; userId: string; form: CardForm }): Promise<ProvisionedCard> {
     const card = cardDetailsFor(req.cardId);
     // The token is redacted by 04's railLogRedaction paths; logging the card id is enough.
@@ -51,6 +81,17 @@ export class LogCardIssuingProcessor implements CardIssuingProcessor {
 export type ProvisionScript = { outcome: 'ok' } | { outcome: 'fail' } | { outcome: 'timeout' };
 
 /**
+ * Split 16 (plan D10). `accept_then_timeout` is the ambiguous case: the network holds the
+ * chargeback and we never heard back, so the re-drive must get the same acceptance.
+ * `answer` overrides fields of an acceptance, to drive the PAN scan and the window.
+ */
+export type ChargebackScript =
+  | { outcome: 'accept'; answer?: Partial<{ networkCaseId: string; networkTxnId: string; respondByAt: string | null }> }
+  | { outcome: 'decline'; declineReason?: string }
+  | { outcome: 'unavailable' }
+  | { outcome: 'accept_then_timeout' };
+
+/**
  * Drivable into its failure modes (requirements §8): queue outcomes with `script`; each
  * provision consumes one, defaulting to `ok`. A `timeout` throws after recording the card —
  * the realistic ambiguity, where the processor made the card and we never heard back.
@@ -58,10 +99,44 @@ export type ProvisionScript = { outcome: 'ok' } | { outcome: 'fail' } | { outcom
 export class SimulatedCardIssuingProcessor implements CardIssuingProcessor {
   readonly #provisioned = new Map<string, ProvisionedCard>();
   readonly #script: ProvisionScript[] = [];
+  readonly #chargebacks = new Map<string, FileChargebackAnswer>();
+  readonly #chargebackScript: ChargebackScript[] = [];
   provisionCalls = 0;
+  fileChargebackCalls: FileChargebackRequest[] = [];
 
   script(...outcomes: ProvisionScript[]): void {
     this.#script.push(...outcomes);
+  }
+
+  scriptChargebacks(...outcomes: ChargebackScript[]): void {
+    this.#chargebackScript.push(...outcomes);
+  }
+
+  /** What the network holds, including chargebacks whose acceptance we never heard. */
+  filedChargebackIds(): string[] {
+    return [...this.#chargebacks.entries()].filter(([, a]) => a.accepted).map(([id]) => id);
+  }
+
+  async fileChargeback(req: FileChargebackRequest): Promise<FileChargebackAnswer> {
+    this.fileChargebackCalls.push(req);
+    const known = this.#chargebacks.get(req.chargebackId);
+    if (known !== undefined) return known; // idempotent on chargebackId
+    const step = this.#chargebackScript.shift() ?? { outcome: 'accept' };
+    if (step.outcome === 'unavailable') throw new Error('simulated processor: unavailable');
+    if (step.outcome === 'decline') {
+      const declined: FileChargebackAnswer = { accepted: false, declineReason: step.declineReason ?? 'invalid_reason_code' };
+      this.#chargebacks.set(req.chargebackId, declined);
+      return declined;
+    }
+    const accepted: FileChargebackAnswer = {
+      accepted: true,
+      ...chargebackAnswerFor(req.chargebackId),
+      respondByAt: null,
+      ...(step.outcome === 'accept' ? step.answer : {}),
+    };
+    this.#chargebacks.set(req.chargebackId, accepted);
+    if (step.outcome === 'accept_then_timeout') throw new Error('simulated processor: timed out');
+    return accepted;
   }
 
   /** What the processor holds — including cards we never heard about (a timed-out provision). */

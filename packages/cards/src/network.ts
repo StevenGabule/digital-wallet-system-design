@@ -28,6 +28,7 @@ import {
   type RiskGate,
 } from '@app/ledger';
 import { enqueueEvent } from '@app/outbox';
+import { lockDispute, transitionDispute } from '@app/support-ops';
 import { containsLuhnValidPan, findPanPath, type RailClock, SystemRailClock, verifyRailSignature } from '@app/rails';
 import {
   CARD_SETTLEMENT,
@@ -53,6 +54,7 @@ import {
   type NetworkMessage,
   type NetworkResponse,
   type RefundMessage,
+  type RepresentmentMessage,
   type ReversalMessage,
   SystemReadOnlyForCardsError,
 } from './types.ts';
@@ -172,6 +174,22 @@ export function parseNetworkMessage(o: Record<string, unknown>): NetworkMessage 
         ...merchant(o),
       };
     }
+    case 'chargeback.representment': {
+      const reasonCode = o.reasonCode;
+      if (typeof reasonCode !== 'string' || !/^[a-z0-9._]{1,32}$/.test(reasonCode)) {
+        throw malformed('reasonCode must be a short code');
+      }
+      return {
+        eventId,
+        type: 'chargeback.representment',
+        cardToken,
+        networkCaseId: idField(o, 'networkCaseId'),
+        disputedNetworkTxnId: idField(o, 'disputedNetworkTxnId'),
+        networkTxnId: idField(o, 'networkTxnId'),
+        amountCents: postingAmount(o),
+        reasonCode,
+      };
+    }
     default:
       throw malformed('unknown message type');
   }
@@ -239,6 +257,8 @@ export async function receiveNetworkMessage(
       return handleClearing(message, digest);
     case 'refund':
       return handleRefund(message, digest);
+    case 'chargeback.representment':
+      return handleRepresentment(message, digest);
   }
 }
 
@@ -803,7 +823,7 @@ function unknownCard(): AppError {
 }
 
 /** Translate 13's database guard (55006) into the deferral it means, for the race past §6.6's check. */
-async function asObligation<T>(fn: () => Promise<T>): Promise<T> {
+export async function asObligation<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (e) {
@@ -985,6 +1005,142 @@ async function reportRefundAfterFiling(
       payload: { chargebackId: cb.id, disputeId: cb.dispute_id, refundCardTxnId, authorizationId, amountCents },
     });
   }
+}
+
+// ── split 16 §6.5: the merchant's representment ──────────────────────────────────────────
+
+interface ChargebackLockRow {
+  id: string;
+  dispute_id: string;
+  capture_txn_id: string;
+  card_id: string;
+  amount_cents: string;
+  status: string;
+  representment_card_txn_id: string | null;
+}
+
+interface CaptureRow {
+  id: string;
+  network_txn_id: string;
+  merchant_name: string;
+  merchant_mcc: string;
+}
+
+/**
+ * 16 §6.5's table, shaped like 14's other obligations (plan D12): claim the event, run the
+ * duplicate checks, and only then defer in degraded mode, so a duplicate or an ignored message
+ * is answered in every mode. Lock order: dispute → chargeback → capture → accounts.
+ */
+async function handleRepresentment(m: RepresentmentMessage, digest: Buffer): Promise<NetworkResponse> {
+  return asObligation(() =>
+    withTransaction(
+      async (tx) => {
+        const card = await cardByToken(tx, m.cardToken);
+        if (card === undefined) throw unknownCard();
+        if (!(await claimEvent(tx, m, digest, card.id))) return alreadyAnswered(tx, m, digest);
+        const answer = (outcome: 'represented' | 'duplicate_representment' | 'ignored', id: string | null) =>
+          settleOutcome(tx, m.eventId, { type: m.type, received: true, outcome, cardTransactionId: id });
+
+        const existing = await postedAlready(tx, m.networkTxnId);
+        if (existing !== null) return answer('duplicate_representment', existing);
+
+        // A plain read for the dispute id, then the locks in order (plan D9's rule).
+        const { rows: found } = await tx.query<{ id: string; dispute_id: string }>(
+          `SELECT id, dispute_id FROM card_chargebacks WHERE network_case_id = $1`,
+          [m.networkCaseId],
+        );
+        const known = found[0];
+        if (known === undefined) {
+          const { rows: filing } = await tx.query(
+            `SELECT 1 FROM card_chargebacks cb JOIN card_transactions c ON c.id = cb.capture_txn_id
+              WHERE c.network_txn_id = $1 AND c.card_id = $2 AND cb.status = 'approved'`,
+            [m.disputedNetworkTxnId, card.id],
+          );
+          if (filing.length > 0) {
+            // The network answered before tx2 committed. Throwing rolls the claim back, so the
+            // processor's redelivery is handled afresh once the re-drive has filed.
+            throw new AppError({
+              code: 'chargeback_filing_in_progress',
+              httpStatus: 503,
+              message: 'the chargeback is still being filed; redeliver later',
+            });
+          }
+          log.warn({ reasonCode: 'representment_unknown_case' }, 'representment for no known chargeback ignored');
+          return answer('ignored', null);
+        }
+
+        const dispute = await lockDispute(tx, known.dispute_id);
+        const { rows: locked } = await tx.query<ChargebackLockRow>(
+          `SELECT id, dispute_id, capture_txn_id, card_id, amount_cents::text AS amount_cents, status,
+                  representment_card_txn_id
+             FROM card_chargebacks WHERE id = $1 FOR UPDATE`,
+          [known.id],
+        );
+        const cb = locked[0];
+        if (cb === undefined) throw new Error('card chargeback vanished under its dispute lock');
+        if (cb.status === 'represented') return answer('duplicate_representment', cb.representment_card_txn_id);
+        if (cb.status !== 'filed') throw new Error(`chargeback ${cb.id} has a case id but is ${cb.status}`);
+        const { rows: captures } = await tx.query<CaptureRow>(
+          `SELECT id, network_txn_id, merchant_name, merchant_mcc FROM card_transactions WHERE id = $1 FOR NO KEY UPDATE`,
+          [cb.capture_txn_id],
+        );
+        const capture = captures[0];
+        if (capture === undefined) throw new Error(`capture ${cb.capture_txn_id} vanished`);
+        if (cb.card_id !== card.id || capture.network_txn_id !== m.disputedNetworkTxnId) {
+          // The case names another purchase: a processor defect. 422 escalates it there.
+          throw new AppError({
+            code: 'representment_mismatch',
+            httpStatus: 422,
+            message: 'the case does not belong to this card and purchase',
+          });
+        }
+
+        await deferIfDegraded(tx);
+
+        const posted = await postNetworkDebit(tx, card, 'representment', {
+          networkTxnId: m.networkTxnId,
+          amountCents: m.amountCents,
+          merchantName: capture.merchant_name,
+          merchantMcc: capture.merchant_mcc,
+          authorizationId: null,
+        });
+        await tx.query(
+          `UPDATE card_chargebacks SET status = 'represented', representment_card_txn_id = $2, updated_at = now()
+            WHERE id = $1`,
+          [cb.id, posted.id],
+        );
+        const claimed = Number(cb.amount_cents);
+        // A late representment (the sweeper already resolved the dispute) is posted anyway: the
+        // network has taken the money. The dispute stays where it is.
+        const late = dispute.status !== 'evidence_submitted';
+        if (!late) {
+          const full = m.amountCents >= claimed;
+          await transitionDispute(tx, { kind: 'system', serviceId: 'cards:network' }, dispute.id, full ? 'won' : 'lost', {
+            reasonCode: 'representment_received',
+            resolution: full ? 'network_reversed' : 'reversed_partial',
+          });
+        }
+        await enqueueEvent(tx, {
+          type: 'card.issuer_chargeback.represented',
+          aggregateId: cb.id,
+          payload: {
+            chargebackId: cb.id,
+            disputeId: cb.dispute_id,
+            txnId: posted.txnId,
+            refId: posted.refId,
+            userId: card.user_id,
+            cardId: card.id,
+            amountCents: m.amountCents,
+            suspenseCents: posted.suspenseCents,
+            late,
+            exceedsChargeback: m.amountCents > claimed,
+          },
+        });
+        return answer('represented', posted.id);
+      },
+      { isolation: 'serializable' },
+    ),
+  );
 }
 
 // ── §6.6 expiry ───────────────────────────────────────────────────────────────────────────
