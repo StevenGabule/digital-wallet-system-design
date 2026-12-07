@@ -167,8 +167,22 @@ report, and `@app/reconciliation` posts the settle legs itself, with no call int
 - **Trailer field order:** `T,business_date,line_count,purchase_total,refund_total,chargeback_total,
   representment_total,net_interchange,declared_net`. A 7-field trailer is rejected.
 - **Where the change lives:** 15 merges first, so 16 changes 15's parser, renderer (15 D8,
-  `packages/cards/src/settlement-report.ts`) and their unit tests together. The field order is sent to
-  15's owner for agreement before Stage C.
+  `packages/cards/src/settlement-report.ts`) and their unit tests together.
+- **Agreed with 15's owner on 2026-12-07.** The 9-field order above extends 15's 7-field trailer
+  (`T,business_date,line_count,purchases,refunds,net_interchange,declared_net`). The names 16
+  extends, which Stage 0 re-checks:
+  - `classifyIssuingLine(line, movement, alreadySettled)`, which is pure; 16 adds `recordType` to
+    `line`;
+  - the private `applyLine()` inside `applyIssuingRecords()` in
+    `packages/reconciliation/src/issuing.ts`, where the `(record_type, direction)` dispatch goes;
+  - `issuingSettleLegs(direction, ledgerCents, interchangeCents)`, which is pure;
+  - `issuerParser` and `ISSUER_HEADER` in `parsers.ts`;
+  - `renderIssuerSettlementReport` and `simulatedInterchange` in `settlement-report.ts`.
+- **`network_txn_id` stays out of `raw`.** It lives only in `rail_reference`, because `recon_records`'
+  raw CHECK runs the stricter digit-run pattern, and the new line types follow the same rule.
+- **Count the ingest results after the commit.** 15 reads `postingsMade` back from `recon_file_runs`
+  and counts matches and breaks after commit (15 V1), because a counter inside a retried
+  `withTransaction` closure double-counts. 16's new branches must not add counters inside the closure.
 
 **D15 — config (answers §11 Q4).** Two knobs join the `cardIssuing` block (14 D6):
 - `CARD_CHARGEBACK_FILING_DAYS`: default 120, minimum 1.
