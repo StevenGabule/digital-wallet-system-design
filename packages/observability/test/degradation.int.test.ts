@@ -212,7 +212,7 @@ describe('the degradation ladder (§6.4)', () => {
     const { riskAdminRoutes } = await import('@app/risk');
     const { supportRoutes } = await import('@app/support-ops');
     const { healthzRoutes } = await import('@app/http');
-    const { cardRoutes, SimulatedCardIssuingProcessor } = await import('@app/cards');
+    const { cardRoutes, chargebackRoutes, SimulatedCardIssuingProcessor } = await import('@app/cards');
 
     const kycDeps = { provider: providerFromConfig(), screener: screenerFromConfig(), clock: systemClock };
     const probe = Fastify({ logger: false });
@@ -244,7 +244,16 @@ describe('the degradation ladder (§6.4)', () => {
     await probe.register(
       cardRoutes({ processor: new SimulatedCardIssuingProcessor(), riskGate: allowAllRiskGate }),
     );
+    // Split 16 (plan D19): the issuer-chargeback routes, mounted by services/support.
+    await probe.register(chargebackRoutes({ processor: new SimulatedCardIssuingProcessor() }));
     await probe.close();
+    expect(seen).toEqual(
+      expect.arrayContaining([
+        { method: 'POST', url: '/support/disputes/:id/chargeback' },
+        { method: 'POST', url: '/support/card-chargebacks/:id/approve' },
+        { method: 'POST', url: '/support/card-chargebacks/:id/reject' },
+      ]),
+    );
 
     const unclassified = seen.filter(({ method, url }) => {
       if (method === 'HEAD' || method === 'OPTIONS') return false;

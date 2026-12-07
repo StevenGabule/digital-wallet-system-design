@@ -56,7 +56,7 @@ command reference, and a troubleshooting section written from real failures.
 
 | | |
 |---|---|
-| [`requirements.md`](requirements.md) | **What** is being built — F1–F14, N1–N10, M1–M9, and the X1–X10 exclusions with reasons |
+| [`requirements.md`](requirements.md) | **What** is being built — F1–F15, N1–N10, M1–M9, and the X1–X10 exclusions with reasons |
 | [`project-manifest.md`](project-manifest.md) | The locked stack, the ten non-negotiables, the dependency graph, and §9's cross-split contract resolutions. Binding |
 | [`BUILD-GUIDE.md`](BUILD-GUIDE.md) | How to run it, how to work a split, and what each split teaches |
 | `NN-*/plan.md` | Per-split decisions as numbered entries, each with its reasoning |

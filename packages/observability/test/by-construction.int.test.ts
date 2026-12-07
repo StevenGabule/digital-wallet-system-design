@@ -92,11 +92,14 @@ describe('the by-construction audit (§6.8)', () => {
   it('the four-eyes constraints exist after every migration in the repo has run', async () => {
     const { rows } = await query<{ conname: string }>(
       `SELECT conname FROM pg_constraint
-        WHERE conname IN ('rvr_no_self_approval', 'rvr_four_eyes')
+        WHERE conname IN ('rvr_no_self_approval', 'rvr_four_eyes', 'icb_no_self_approval', 'icb_four_eyes')
           AND connamespace = current_schema()::regnamespace
         ORDER BY conname`,
     );
-    expect(rows.map((r) => r.conname)).toEqual(['rvr_four_eyes', 'rvr_no_self_approval']);
+    // Split 16 (plan D8) copies 10's two onto card_chargebacks.
+    expect(rows.map((r) => r.conname)).toEqual([
+      'icb_four_eyes', 'icb_no_self_approval', 'rvr_four_eyes', 'rvr_no_self_approval',
+    ]);
     // The executed-ref uniqueness shipped as a UNIQUE INDEX, same enforcement power.
     const { rows: idx } = await query<{ indexname: string }>(
       `SELECT indexname FROM pg_indexes
