@@ -1,0 +1,1306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Testing, step by step — Digital Wallet guide</title>
+<link rel="stylesheet" href="assets/guide.css">
+</head>
+<body>
+<header class="site">
+  <a class="brand" href="index.html">Digital Wallet guide</a>
+  <nav>
+    <a href="index.html">Start here</a>
+    <a href="docker.html">Docker</a>
+    <a href="setup.html">Setup &amp; config</a>
+    <a href="api.html">API basics</a>
+    <a href="routes-wallet.html">Wallet routes</a>
+    <a href="routes-operations.html">Cards &amp; ops routes</a>
+    <a href="testing.html">Testing</a>
+    <a href="packages.html">Packages</a>
+    <a href="digital-wallet-overview.pdf">Overview (PDF)</a>
+  </nav>
+</header>
+
+<div class="layout">
+  <aside class="toc">
+    <h2>On this page</h2>
+    <ol>
+      <li><a href="#terms">Words used on this page</a></li>
+      <li><a href="#approach">The approach</a>
+        <ol>
+          <li><a href="#why-real-infrastructure">Why no infrastructure mocks</a></li>
+          <li><a href="#test-kinds">Unit, integration, property</a></li>
+          <li><a href="#vitest-projects">The two Vitest projects</a></li>
+          <li><a href="#setup-file">What test/setup.ts does</a></li>
+        </ol>
+      </li>
+      <li><a href="#harness">The integration harness</a>
+        <ol>
+          <li><a href="#use-test-schema">useTestSchema</a></li>
+          <li><a href="#test-support-exports">Every test-support export</a></li>
+          <li><a href="#other-test-doubles">Clocks, simulators, gates</a></li>
+          <li><a href="#package-helpers">Per-package helpers</a></li>
+        </ol>
+      </li>
+      <li><a href="#running">Running tests</a>
+        <ol>
+          <li><a href="#prerequisites">Before you start</a></li>
+          <li><a href="#run-steps">Commands, step by step</a></li>
+        </ol>
+      </li>
+      <li><a href="#writing">Writing tests</a>
+        <ol>
+          <li><a href="#write-unit-test">A unit test</a></li>
+          <li><a href="#write-integration-test">An integration test</a></li>
+          <li><a href="#deterministic-tests">Deterministic tests</a></li>
+        </ol>
+      </li>
+      <li><a href="#property-tests">Property tests</a></li>
+      <li><a href="#coverage-audit">The coverage audit</a>
+        <ol>
+          <li><a href="#audit-rules">The rules</a></li>
+          <li><a href="#test-names">Test names</a></li>
+          <li><a href="#claim-a-requirement">Claim a requirement</a></li>
+        </ol>
+      </li>
+      <li><a href="#ci">CI</a></li>
+      <li><a href="#troubleshooting">Troubleshooting</a>
+        <ol>
+          <li><a href="#ts-env-missing">.env is missing</a></li>
+          <li><a href="#ts-timeouts-deadlocks">57014 and deadlocks</a></li>
+          <li><a href="#ts-checkpoint">Checkpoint stalls</a></li>
+          <li><a href="#ts-localstack">LocalStack resources</a></li>
+          <li><a href="#ts-orphan-schemas">Orphaned schemas</a></li>
+          <li><a href="#ts-timing">Timing-sensitive tests</a></li>
+          <li><a href="#ts-other">Other messages</a></li>
+        </ol>
+      </li>
+    </ol>
+  </aside>
+
+  <main>
+    <h1>Testing, step by step</h1>
+    <p class="lede">How the test suite works and how to use it: the three kinds of test, how each integration test file gets its own database schema, how to run and write tests, how the coverage audit ties every requirement to a named test, and how to fix the failures you are most likely to see.</p>
+
+    <p>The suite has <strong>159 test files</strong>: 32 unit files and 127 integration files, 4 of which are property tests. The last recorded full run passed <strong>1481 tests</strong>. Vitest 3.2.7 runs them. Most of them talk to real Postgres, LocalStack, Redis and OpenSearch containers.</p>
+
+    <div class="cards">
+      <a class="card" href="docker.html"><h3>Docker</h3><p>Start, stop and inspect the four containers the integration tests use.</p></a>
+      <a class="card" href="setup.html"><h3>Setup &amp; config</h3><p>Install, create <code>.env</code>, migrate and bootstrap before the first test run.</p></a>
+      <a class="card" href="packages.html"><h3>Packages</h3><p>What each <code>@app/*</code> package does, including the ones tests import.</p></a>
+      <a class="card" href="api.html"><h3>API basics</h3><p>Tokens, idempotency keys and the error envelope the route tests assert on.</p></a>
+    </div>
+    <p class="src">Source: <code>packages/*/test/</code>, <code>test/</code>, <code>package-lock.json</code>, <code>16-card-chargebacks/reviews/dod-audit.md</code></p>
+
+    <section id="terms">
+      <h2>Words used on this page</h2>
+      <table>
+        <thead><tr><th>Word</th><th>Meaning here</th></tr></thead>
+        <tbody>
+          <tr><td>Unit test</td><td>Tests one piece of code on its own: no database, no network. Runs in milliseconds and needs no Docker.</td></tr>
+          <tr><td>Integration test</td><td>Tests code together with the real services it uses (Postgres, LocalStack, Redis, OpenSearch) running in Docker. LocalStack runs local stand-ins for the AWS services the project uses.</td></tr>
+          <tr><td>Property test</td><td>Generates hundreds of random but repeatable operations, then checks rules that must hold whatever happened.</td></tr>
+          <tr><td>Invariant</td><td>A rule that must always be true, for example “all ledger entries add up to zero”.</td></tr>
+          <tr><td>Seed, seeded PRNG</td><td>A pseudo-random number generator (PRNG) started from a fixed number, the seed. The same seed always produces the same sequence, so a failure can be replayed exactly.</td></tr>
+          <tr><td>Vacuity guard</td><td>An assertion that proves the test really exercised what it claims, for example “more than 200 operations were applied”. Without it, a run that did nothing would pass.</td></tr>
+          <tr><td>Fixture</td><td>Data or setup a test needs before it starts, such as a funded wallet. Usually built by a small helper function.</td></tr>
+          <tr><td>Idempotency</td><td>Sending the same request twice has the same effect as sending it once. Clients send an <code>Idempotency-Key</code> header so the server can recognise a retry.</td></tr>
+          <tr><td>Schema</td><td>A named group of tables inside one Postgres database. Each integration test file gets its own.</td></tr>
+          <tr><td>Migration</td><td>A numbered SQL file in <code>infra/migrations/</code> that creates or changes tables. There are 34.</td></tr>
+          <tr><td>Outbox</td><td>The <code>outbox_events</code> table. A change and its events are written in the same database transaction; a publisher sends the events on afterwards.</td></tr>
+          <tr><td>Mock</td><td>A fake stand-in for a real dependency, programmed to answer in a fixed way.</td></tr>
+          <tr><td>Worker</td><td>A separate process in which Vitest runs test files. Several run at the same time.</td></tr>
+          <tr><td>Flaky test</td><td>A test that sometimes fails with no code change, usually because of timing or load.</td></tr>
+          <tr><td>SQLSTATE</td><td>The five-character code Postgres gives every error: <code>57014</code> is a statement cancelled by a timeout, <code>40P01</code> a deadlock, <code>40001</code> a serialization failure.</td></tr>
+        </tbody>
+      </table>
+      <p class="src">Source: <code>infra/migrations/</code>, <code>packages/db/src/errors.ts</code></p>
+    </section>
+
+    <section id="approach">
+      <h2>The approach</h2>
+
+      <section id="why-real-infrastructure">
+        <h3>Why there are no infrastructure mocks</h3>
+        <p>Non-negotiable 10 in <code>project-manifest.md</code> says integration tests run against the real Compose stack, because “testing a <code>SERIALIZABLE</code> deadlock against a mocked database tests the mock”. The behaviour that matters most in a ledger (serializable retries, row locks, deadlocks, at-least-once event delivery) only exists in the real systems. The same goes for the quirks of LocalStack and the Docker VM that BUILD-GUIDE lists from real failures.</p>
+        <p>Three design choices follow from that rule:</p>
+        <ul>
+          <li><strong>Tests commit for real.</strong> There is no “run each test in a transaction and roll it back” helper, on purpose. Two database connections cannot see each other's work inside one uncommitted transaction, so every concurrency test would prove nothing.</li>
+          <li><strong>HTTP tests use the production server builder.</strong> <code>useTestServer</code> calls the real <code>buildServer</code> from <code>@app/http</code>, so every route test also exercises the real error handler, response envelope and plugin chain. Never hand-build a Fastify app in a test.</li>
+          <li><strong>Outside vendors are simulated in the product code, not mocked.</strong> Bank and card rails, the card network, the card-issuing processor, the KYC provider and the sanctions screener cannot run locally. Each has a <em>simulated</em> implementation that tests can drive into every outcome, including failures (see <a href="#other-test-doubles">Clocks, simulators and gates</a>).</li>
+        </ul>
+        <div class="note"><strong>The two exceptions</strong><p>Two unit tests use <code>vi.mock</code>. <code>packages/outbox/test/partial-batch.test.ts</code> replaces the EventBridge client from <code>@app/config</code> with a stub that returns scripted <code>PutEvents</code> responses, to test per-entry failures and the 10-entry limit: LocalStack always answers <code>FailedEntryCount: 0</code> and does not enforce the limit. The file calls itself “the one named mock exception in the entire split”. <code>packages/test-support/test/ensure-table.test.ts</code> replaces the AWS <code>waitUntilTableExists</code> poll and passes a scripted DynamoDB client to <code>ensureTable</code> from <code>infra/bootstrap.ts</code>, to test that function's guards without a real endpoint.</p></div>
+        <p class="src">Source: <code>project-manifest.md</code> (§6), <code>packages/test-support/src/use-test-schema.ts</code>, <code>packages/test-support/src/use-test-server.ts</code>, <code>packages/outbox/test/partial-batch.test.ts</code>, <code>packages/test-support/test/ensure-table.test.ts</code></p>
+      </section>
+
+      <section id="test-kinds">
+        <h3>Unit, integration and property tests</h3>
+        <p>The file name decides the kind of test. Vitest sorts files into two <em>projects</em> (named groups of files with their own settings) by name alone.</p>
+        <table>
+          <thead><tr><th>Kind</th><th>File name ends in</th><th>Docker stack</th><th>Files</th><th>Example</th></tr></thead>
+          <tbody>
+            <tr><td>Unit</td><td><code>.test.ts</code>, but not <code>.int.test.ts</code></td><td><span class="badge">not needed</span></td><td>32</td><td><code>packages/requests/test/allocate.test.ts</code></td></tr>
+            <tr><td>Integration</td><td><code>.int.test.ts</code></td><td><span class="badge">required</span></td><td>127</td><td><code>packages/ledger/test/transfers.api.int.test.ts</code></td></tr>
+            <tr><td>Property</td><td><code>.property.int.test.ts</code> (a kind of integration test, counted in the 127)</td><td><span class="badge">required</span></td><td>4</td><td><code>packages/ledger/test/ledger.invariants.property.int.test.ts</code></td></tr>
+          </tbody>
+        </table>
+        <p>Where the files live:</p>
+        <ul>
+          <li><code>packages/&lt;name&gt;/test/</code> holds almost every test.</li>
+          <li><code>test/dod12-fixture.int.test.ts</code> sits at the repository root on purpose. From outside <code>packages/</code> it can only reach the foundation pieces (auth, idempotency, outbox, transactions, money) through their published package exports, which proves a downstream package can combine them without editing them.</li>
+          <li><code>services/*</code> have no tests today, but both projects' include patterns already cover them.</li>
+          <li>A test file placed next to its source under <code>src/</code> is collected too, so a test can never be skipped silently because of where it sits.</li>
+          <li>Files under <code>test/</code> that are not tests: shared fixtures such as <code>helpers.ts</code>, and <code>packages/outbox/test/tx-nominal.type-test.ts</code>, a compile-time check that <code>tsc</code> runs during <code>npm run typecheck</code>.</li>
+        </ul>
+        <div class="warn"><strong>Careful</strong><p>A test that needs the database but is named <code>something.test.ts</code> lands in the unit project. That project does not load <code>.env</code>, so the test fails with a configuration error. Name it <code>something.int.test.ts</code>.</p></div>
+        <p class="src">Source: <code>vitest.config.ts</code>, <code>test/dod12-fixture.int.test.ts</code>, <code>packages/outbox/test/tx-nominal.type-test.ts</code></p>
+      </section>
+
+      <section id="vitest-projects">
+        <h3>The two Vitest projects</h3>
+        <p><code>vitest.config.ts</code> defines one root configuration and two projects, <code>unit</code> and <code>integration</code>. Both set <code>extends: true</code>, so they inherit every root setting. One <code>vitest run</code> runs both.</p>
+        <table>
+          <thead><tr><th>Setting</th><th><code>unit</code></th><th><code>integration</code></th></tr></thead>
+          <tbody>
+            <tr><td><code>include</code></td><td><code>packages/*/**/*.test.ts</code>, <code>services/*/**/*.test.ts</code>, <code>test/**/*.test.ts</code></td><td><code>packages/*/**/*.int.test.ts</code>, <code>services/*/**/*.int.test.ts</code>, <code>test/**/*.int.test.ts</code></td></tr>
+            <tr><td><code>exclude</code></td><td>Vitest's defaults plus <code>**/*.int.test.ts</code></td><td>Vitest's defaults</td></tr>
+            <tr><td><code>setupFiles</code></td><td>None, on purpose</td><td><code>./test/setup.ts</code></td></tr>
+            <tr><td><code>maxWorkers</code> (root)</td><td colspan="2"><code>VITEST_MAX_WORKERS</code> if it is a number, otherwise 8. Shared by both projects.</td></tr>
+            <tr><td><code>hookTimeout</code> (root)</td><td colspan="2">60 s (Vitest's default is 10 s)</td></tr>
+            <tr><td>Test timeout</td><td colspan="2">Not set, so Vitest's default of 5 s applies. Slow files raise it themselves.</td></tr>
+            <tr><td><code>sequence.hooks</code> (root)</td><td colspan="2"><code>'list'</code></td></tr>
+            <tr><td><code>env</code> (root)</td><td colspan="2"><code>DB_POOL_MAX: '5'</code></td></tr>
+            <tr><td><code>passWithNoTests</code> (root)</td><td colspan="2"><code>true</code></td></tr>
+            <tr><td>Pool</td><td colspan="2">Not set, so Vitest's default <code>forks</code> applies: each worker is a child process, and each test file runs isolated from the others.</td></tr>
+          </tbody>
+        </table>
+        <p>What each setting is for:</p>
+        <ul>
+          <li><strong><code>VITEST_MAX_WORKERS</code></strong> sets how many test files run at the same time. The connection budget in the config is 8 workers × <code>DB_POOL_MAX</code> 5 = 40 Postgres connections, well under the <code>max_connections=200</code> set in <code>infra/compose.yaml</code>. Lowering the number is always safe; raising it means revisiting <code>DB_POOL_MAX</code> too. An empty or invalid value falls back to 8. CI uses 4. Set it as an environment variable (<code>VITEST_MAX_WORKERS=4 npm run verify</code>), not as <code>npm run verify -- --maxWorkers=4</code>: <code>verify</code> is a chain of five scripts, so <code>--</code> hands the flag to the last one, <code>coverage:audit</code>, and Vitest never sees it.</li>
+          <li><strong>Timeouts.</strong> Integration work often takes longer than the 5 s test default. The repository raises it in three ways: <code>vi.setConfig({ testTimeout: 90_000 })</code> at the top of a file (for example <code>packages/money-movement/test/saga.int.test.ts</code>), a third argument to <code>it</code> (<code>packages/idempotency/test/m3-race.int.test.ts</code> passes <code>300_000</code>), or an options object, <code>it(name, { timeout: 180_000 }, fn)</code> (<code>packages/cards/test/invariants.property.int.test.ts</code>). Hooks get 60 s because <code>useTestDynamoTable</code>'s <code>beforeAll</code> creates a DynamoDB table, waits for it, sets its TTL and resets configuration; under the 10 s default that hook sometimes failed the 50-run M3 gate.</li>
+          <li><strong><code>sequence.hooks: 'list'</code></strong> runs hooks registered in the same block one after another, in the order they were written. Helpers such as <code>useTestDynamoTable</code> change configuration in their own <code>beforeAll</code>; with this setting a <code>beforeAll</code> registered after it is guaranteed to see the change.</li>
+          <li><strong><code>env: { DB_POOL_MAX: '5' }</code></strong>: Vitest sets this before any setup file runs, and loading <code>.env</code> never overwrites a variable that is already set. Tests therefore always use pools of 5 connections, whatever <code>.env</code> says.</li>
+          <li><strong><code>passWithNoTests: true</code></strong>: a run that matches no files still exits with code 0 and prints <code>No test files found, exiting with code 0</code>. When you filter by path or project, check that the summary lists your file.</li>
+        </ul>
+        <p class="src">Source: <code>vitest.config.ts</code>, <code>infra/compose.yaml</code>, <code>BUILD-GUIDE.md</code> (§7)</p>
+      </section>
+
+      <section id="setup-file">
+        <h3>What <code>test/setup.ts</code> does</h3>
+        <p>Only the integration project loads this file, before each test file. It does three things:</p>
+        <ol>
+          <li>Works out the path of <code>.env</code> at the repository root from the location of <code>setup.ts</code> itself, not from the current directory. A worker started from a subdirectory still finds it.</li>
+          <li>If <code>.env</code> does not exist, it stops the run with the error <code>integration tests need &lt;repo&gt;/.env — run `npm run infra:up` first</code>.</li>
+          <li>Otherwise it loads <code>.env</code> into the environment with Node's <code>process.loadEnvFile</code>. Variables that are already set, by your shell or by the Vitest <code>env</code> setting, are not overwritten.</li>
+        </ol>
+        <p>Why it exists: <code>npm test</code> runs <code>vitest run</code> without <code>--env-file</code>, so the integration suites would otherwise not know the containers' addresses. Services get the same values from <code>node --env-file=.env</code>.</p>
+        <p>Why the unit project does not load it: a unit test's result must not depend on whether the stack is running. Unit tests that need configuration pass an explicit object to <code>initConfig</code>, as <code>packages/auth/test/jwt.test.ts</code> does with <code>initConfig(ENV)</code>.</p>
+        <p class="src">Source: <code>test/setup.ts</code>, <code>vitest.config.ts</code>, <code>packages/auth/test/jwt.test.ts</code></p>
+      </section>
+    </section>
+
+    <section id="harness">
+      <h2>How the integration harness works</h2>
+      <p>The shared test helpers live in <code>@app/test-support</code> (<code>packages/test-support/src/</code>). It is a development-only package: ESLint allows importing it only from test files (<code>*.test.ts</code> and anything under a <code>test/</code> folder) and from <code>infra/</code>. Production code under <code>src/</code> cannot import it.</p>
+
+      <section id="use-test-schema">
+        <h3><code>useTestSchema</code>: one Postgres schema per test file</h3>
+        <p>114 integration files call it. Most start with <code>const db = useTestSchema();</code> at the top of the file; a few call it once per <code>describe</code> block instead, for example <code>packages/outbox/test/tick-semantics.int.test.ts</code>. The helper registers its own <code>beforeAll</code>, <code>afterEach</code> and <code>afterAll</code> hooks. Called at the top level of a file, it covers the whole file; called inside a <code>describe</code>, it covers that block only. Here is what happens, with an example schema name:</p>
+        <pre class="diagram"><code>useTestSchema() at the top of one integration test file (one Vitest worker)
+───────────────────────────────────────────────────────────────────────────────
+beforeAll  initConfig()                              variables loaded by test/setup.ts
+           CREATE SCHEMA "test_5f0c9a1e"             separate admin pool, 2 connections
+           closePool()                               ends @app/db's process-wide pool
+           setPoolOverride({ options: '-c search_path=test_5f0c9a1e,public' })
+           migrate({ schema: 'test_5f0c9a1e' })      all 34 files in infra/migrations
+           new pg.Pool(… same search_path …)         db.pool, 2 connections
+each test  your code runs and COMMITs for real, inside test_5f0c9a1e
+afterEach  TRUNCATE every table except schema_migrations … RESTART IDENTITY CASCADE
+afterAll   db.pool.end(); closePool(); setPoolOverride(undefined)
+           DROP SCHEMA IF EXISTS "test_5f0c9a1e" CASCADE</code></pre>
+        <p>Step by step:</p>
+        <ol>
+          <li><strong>Name and create the schema.</strong> The name is <code>test_</code> followed by 8 random hexadecimal characters. A separate admin pool (2 connections, default search path) runs <code>CREATE SCHEMA</code>. The name is remembered the moment the schema exists, so even if a later step fails, <code>afterAll</code> still drops it.</li>
+          <li><strong>Rebind <code>@app/db</code> into the schema.</strong> <code>closePool()</code> ends the process-wide pool. <code>setPoolOverride({ options: '-c search_path=&lt;schema&gt;,public' })</code> makes the next <code>getPool()</code> build a pool whose connections look in the test schema first. From then on <code>query()</code>, <code>withTransaction()</code> and <code>getPool()</code>, and therefore all production code, read and write inside the schema with no change. The override can only add the search path: the pool size, the statement timeout, the idle-in-transaction timeout and the safe BIGINT parser are applied after it and cannot be replaced. <code>setPoolOverride</code> refuses to install a second override while one is active, because two suites bound at once would share a schema and truncate each other's rows.</li>
+          <li><strong>Migrate.</strong> <code>migrate({ schema })</code> applies every migration into the new schema. It takes an advisory lock keyed on that schema, so parallel workers migrating different schemas do not wait for each other, and it turns the statement timeout off on its own connection so a slow migration is not cancelled.</li>
+          <li><strong>Open the suite's own pool.</strong> <code>db.pool</code> is a plain <code>pg</code> pool (2 connections) on the same search path, independent of <code>@app/db</code>'s pool. Tests use it to seed and inspect rows.</li>
+          <li><strong>After each test</strong>, every table in the schema except <code>schema_migrations</code> is emptied with one <code>TRUNCATE … RESTART IDENTITY CASCADE</code>, so the next test starts from empty tables. It runs on <code>@app/db</code>'s pool, so it is subject to the 5 s statement timeout.</li>
+          <li><strong>After all tests</strong>, the helper ends <code>db.pool</code>, restores <code>@app/db</code> to its normal binding, drops the schema with <code>CASCADE</code> and ends the admin pool.</li>
+        </ol>
+        <p>What this means when you write a test:</p>
+        <ul>
+          <li><strong>Every test starts with empty tables.</strong> That includes one-row configuration tables and the system accounts. Re-create what you need in <code>beforeEach</code>, for example <code>await ensureChartOfAccounts(db.pool)</code>. The rail simulator's one-row <code>sim_clock</code> table re-seeds itself on first use.</li>
+          <li><strong>Read the handle inside hooks or tests, never at module level.</strong> <code>db.schema</code> and <code>db.pool</code> are lazy: reading them before <code>beforeAll</code> has run throws <code>useTestSchema().pool read before beforeAll ran</code>.</li>
+          <li><strong>One binding at a time.</strong> Do not call <code>useTestSchema()</code> inside a <code>describe</code> when the file already calls it at the top level: the inner call fails with <code>a pool override is already installed; clear it before installing another</code>. Sibling <code>describe</code> blocks may each call it; they run one after another.</li>
+          <li><strong><code>db.pool</code> returns BIGINT columns as strings</strong> (the <code>pg</code> default). <code>query()</code> from <code>@app/db</code> returns them as numbers and throws if a value is too large for a JavaScript number. Many tests cast with <code>::text</code> and compare strings, for example <code>SELECT count(*)::text AS n</code>.</li>
+          <li><strong>The <code>audit</code> schema is shared.</strong> Split 13's audit store lives in one global <code>audit</code> schema that is neither per-file nor truncated. Its rows carry the test schema's name at the start of <code>chain_key</code>. Never switch its triggers off with <code>ALTER TABLE … DISABLE TRIGGER</code>, which affects every suite running in parallel; use <code>asReplicaSession</code> instead.</li>
+        </ul>
+        <p class="src">Source: <code>packages/test-support/src/use-test-schema.ts</code>, <code>packages/db/src/pool.ts</code>, <code>packages/db/src/migrate.ts</code>, <code>packages/test-support/test/test-schema.int.test.ts</code>, <code>packages/test-support/src/replica.ts</code>, <code>packages/rails/src/clock.ts</code></p>
+      </section>
+
+      <section id="test-support-exports">
+        <h3>Everything <code>@app/test-support</code> exports</h3>
+        <p>The package's <code>src/index.ts</code> exports exactly these names. Clocks, simulators and the outbox publisher seam are <em>not</em> in this package; they are listed in the next section.</p>
+        <table>
+          <thead><tr><th>Export</th><th>Signature</th><th>What it is for</th></tr></thead>
+          <tbody>
+            <tr><td><code>useTestSchema</code></td><td><code>useTestSchema(): TestDb</code></td><td>A migrated, empty schema per file, as described above.</td></tr>
+            <tr><td><code>TestDb</code> (type)</td><td><code>{ readonly schema: string; readonly pool: Pool; truncateAll(): Promise&lt;void&gt; }</code></td><td>The handle <code>useTestSchema</code> returns. <code>truncateAll()</code> empties the schema in the middle of a test.</td></tr>
+            <tr><td><code>useTestServer</code></td><td><code>useTestServer(routes?: FastifyPluginAsync): { readonly app: FastifyInstance; readonly url: string }</code></td><td>Starts the real <code>buildServer</code> with your routes on <code>127.0.0.1</code> and a free random port; <code>url</code> is <code>http://127.0.0.1:&lt;port&gt;</code>. Closes the server in <code>afterAll</code>. Used by 39 files.</td></tr>
+            <tr><td><code>authHeader</code></td><td><code>authHeader(p?: Partial&lt;Principal&gt;): Record&lt;string, string&gt;</code></td><td>Returns <code>{ authorization: 'Bearer &lt;signed token&gt;' }</code>. Defaults: a fresh <code>usr_…</code> id and the scopes <code>wallet:read</code> and <code>wallet:write</code>. Signing needs configuration, so call it inside a hook or test.</td></tr>
+            <tr><td><code>idempotencyHeader</code></td><td><code>idempotencyHeader(key?: string): Record&lt;string, string&gt;</code></td><td>Returns <code>{ 'idempotency-key': key }</code>, by default <code>idem_</code> plus a random UUID. Send the same object twice to simulate a retry.</td></tr>
+            <tr><td><code>useTestDynamoTable</code></td><td><code>useTestDynamoTable(): { readonly tableName: string }</code></td><td>Creates a private idempotency table in LocalStack (<code>IdempotencyKeys_test_</code> plus a random id, with TTL on <code>ttl</code>), points <code>IDEMPOTENCY_TABLE</code> at it for the file or <code>describe</code> block that calls it, then restores the old name and deletes the table. Needed by any suite whose routes use <code>idempotent()</code>. Read the name from the handle, not from configuration in a sibling <code>beforeAll</code>.</td></tr>
+            <tr><td><code>capturingPublisher</code></td><td><code>capturingPublisher(): { publisher: EventPublisher; events: DomainEvent[]; clear(): void }</code></td><td>An outbox publisher that records every event it is given and accepts all of them. Install it with <code>setPublisher(cap.publisher)</code> from <code>@app/outbox</code>; restore with <code>setPublisher(eventBridgePublisher())</code>.</td></tr>
+            <tr><td><code>drainOutbox</code></td><td><code>drainOutbox(): Promise&lt;number&gt;</code></td><td>Calls <code>publisherTick()</code> until nothing is left to claim and returns how many events were published. Gives up with an error after 200 ticks rather than hanging.</td></tr>
+            <tr><td><code>waitFor</code></td><td><code>waitFor(pred: () =&gt; boolean | Promise&lt;boolean&gt;, opts?: { timeoutMs?: number; intervalMs?: number }): Promise&lt;void&gt;</code></td><td>Checks <code>pred</code> every <code>intervalMs</code> (default 20 ms) until it is true; throws <code>waitFor timed out after &lt;n&gt;ms</code> after <code>timeoutMs</code> (default 5,000 ms). Use it for asynchronous effects instead of fixed sleeps.</td></tr>
+            <tr><td><code>asReplicaSession</code></td><td><code>asReplicaSession(pool: Pool, sql: string, params?: unknown[]): Promise&lt;void&gt;</code></td><td>Runs one statement in its own transaction with <code>SET LOCAL session_replication_role = replica</code>, so ordinary triggers are off for that statement only. This is how a test plays an outside superuser, for example to tamper with an audit row past its no-update guard.</td></tr>
+            <tr><td><code>resetConfig</code></td><td><code>resetConfig(env: NodeJS.ProcessEnv): Promise&lt;Config&gt;</code></td><td>Re-exported from <code>@app/config</code>. Drops the cached configuration and every cached client, then initialises from <code>env</code>. For suites that need different settings: some outbox suites call <code>resetConfig({ ...process.env, OUTBOX_CLAIM_TIMEOUT_MS: '100' })</code>.</td></tr>
+            <tr><td><code>disposeConfig</code></td><td><code>disposeConfig(): Promise&lt;void&gt;</code></td><td>Re-exported from <code>@app/config</code>. Drops configuration and clients and leaves the process uninitialised, for tests of start-up failures.</td></tr>
+          </tbody>
+        </table>
+        <p>A typical integration file starts like this:</p>
+        <pre><code>import { authHeader, idempotencyHeader, useTestDynamoTable, useTestSchema, useTestServer } from '@app/test-support';
+
+const db = useTestSchema();             // a migrated schema for this file
+useTestDynamoTable();                   // a private idempotency table for this file
+const server = useTestServer(routes);   // the real HTTP server on a random port</code></pre>
+        <div class="tip"><strong>Tip</strong><p>All <code>use…</code> helpers register their own hooks, so call them at the top of a file or of a <code>describe</code>, never inside a test. Their handles are lazy: reading <code>db.pool</code>, <code>server.url</code> or <code>tableName</code> before <code>beforeAll</code> has run throws an error naming the mistake.</p></div>
+        <p class="src">Source: <code>packages/test-support/src/index.ts</code>, <code>use-test-schema.ts</code>, <code>use-test-server.ts</code>, <code>dynamo.ts</code>, <code>outbox.ts</code>, <code>replica.ts</code>, <code>packages/config/src/index.ts</code></p>
+      </section>
+
+      <section id="other-test-doubles">
+        <h3>Clocks, simulators and gates from other packages</h3>
+        <p>These are part of the product packages, not of <code>@app/test-support</code>. Production code takes them as dependencies, so a test can pass a controllable version.</p>
+        <table>
+          <thead><tr><th>What</th><th>Import from</th><th>Signature</th><th>Use it to</th></tr></thead>
+          <tbody>
+            <tr><td><code>TestClock</code></td><td><code>@app/clock</code></td><td><code>new TestClock(start?: Date)</code> (default <code>new Date(0)</code>); <code>now(): Date</code>; <code>nowMs(): number</code>; <code>advance(ms: number): void</code>; <code>set(d: Date): void</code></td><td>Control time for code that takes a <code>Clock</code>. Production passes <code>systemClock</code>. <code>advance</code> and <code>set</code> reject values that are not finite.</td></tr>
+            <tr><td><code>makeSimControl</code></td><td><code>@app/rails/control</code></td><td><code>makeSimControl(): SimControl</code>, with <code>bank</code>, <code>card</code>, <code>clock</code> and <code>resetAll()</code></td><td>Drive the simulated rails: program outcomes, force returns and chargebacks, and move the shared rail clock. <code>resetAll()</code> clears programs and scheduled events and resets the clock.</td></tr>
+            <tr><td><code>makeTestRailClock</code></td><td><code>@app/rails/sim</code></td><td><code>makeTestRailClock(): ControllableRailClock</code>, with async <code>now()</code>, <code>businessDate()</code>, <code>advance({ ms } | { days } | { businessDays })</code>, <code>setTo(t: Date)</code>, <code>reset()</code></td><td>A clock stored in the one-row <code>sim_clock</code> table, so the test, the API and the simulator agree on the time. <code>advance</code> returns only after every simulator event due in that interval has fired. It never moves backwards. <code>makeSimControl().clock</code> is one of these.</td></tr>
+            <tr><td><code>SimulatedBankRail</code>, <code>SimulatedCardRail</code></td><td><code>@app/rails/sim</code></td><td><code>new SimulatedBankRail({ clock })</code>, <code>new SimulatedCardRail({ clock })</code></td><td>Stand-in bank (ACH) and card rails.</td></tr>
+            <tr><td><code>SimulatedKycProvider</code>, <code>SimulatedSanctionsScreener</code></td><td><code>@app/kyc</code></td><td><code>new SimulatedKycProvider({ clock })</code>, <code>new SimulatedSanctionsScreener({ clock })</code>; scripted through their <code>control</code> object</td><td>Stand-in identity-verification vendor and sanctions-list screener.</td></tr>
+            <tr><td><code>SimulatedCardIssuingProcessor</code></td><td><code>@app/cards</code></td><td><code>new SimulatedCardIssuingProcessor()</code>; <code>script(…)</code>, <code>scriptChargebacks(…)</code></td><td>Stand-in card processor. Queued outcomes include a timeout that records the card and then throws.</td></tr>
+            <tr><td><code>IssuingNetworkDriver</code></td><td><code>@app/cards</code></td><td><code>new IssuingNetworkDriver({ clock?, secret? })</code>; <code>authorize</code>, <code>increment</code>, <code>reverse</code>, <code>clear</code>, <code>refund</code>, <code>representChargeback</code></td><td>Plays the card network calling the wallet: builds network messages and signs them the way the real webhook is signed.</td></tr>
+            <tr><td><code>allowAllRiskGate</code>, <code>allowAllIdentityGate</code></td><td><code>@app/ledger</code></td><td>Constants</td><td>Gates that always allow, for tests that are not about risk scoring or KYC screening.</td></tr>
+            <tr><td><code>resetConfigWith</code></td><td><code>@app/config</code></td><td><code>resetConfigWith(overrides: NodeJS.ProcessEnv): Promise&lt;Config&gt;</code></td><td>Re-initialise configuration with a few variables changed, merged over the current ones. <code>saga.int.test.ts</code> uses it to point <code>RAIL_WEBHOOK_BASE_URL</code> at its own test server.</td></tr>
+            <tr><td><code>vi.useFakeTimers()</code>, <code>vi.setSystemTime()</code>, <code>vi.advanceTimersByTime()</code></td><td><code>vitest</code></td><td>Vitest API</td><td>Fake the JavaScript clock and timers. Used in <code>packages/core/test/metrics.test.ts</code> and <code>packages/ledger/test/holds.int.test.ts</code>.</td></tr>
+          </tbody>
+        </table>
+        <p class="src">Source: <code>packages/clock/src/index.ts</code>, <code>packages/rails/src/control.ts</code>, <code>packages/rails/src/clock.ts</code>, <code>packages/rails/src/sim/index.ts</code>, <code>packages/kyc/src/providers.ts</code>, <code>packages/kyc/src/screeners.ts</code>, <code>packages/cards/src/processor.ts</code>, <code>packages/cards/src/network-driver.ts</code>, <code>packages/ledger/src/ports.ts</code>, <code>packages/config/src/index.ts</code></p>
+      </section>
+
+      <section id="package-helpers">
+        <h3>Each package's own test helpers</h3>
+        <p>Most packages keep fixtures for their own domain in <code>test/helpers.ts</code> (a few also have <code>*-helpers.ts</code>). Tests import them by relative path; they are not part of <code>@app/test-support</code>. Some you will meet often:</p>
+        <table>
+          <thead><tr><th>Helper</th><th>Where</th><th>What it does</th></tr></thead>
+          <tbody>
+            <tr><td><code>withCtx(fn)</code>, <code>ctx(fn)</code>, <code>run(fn)</code></td><td><code>withCtx</code>: ledger, cards, hot-accounts. <code>ctx</code>: kyc. <code>run</code>: merchant-payments, reconciliation, requests, support-ops.</td><td>Run code inside a request context with a correlation id. Writing an outbox event needs one, because <code>outbox_events.correlation_id</code> is <code>NOT NULL</code>. Under HTTP it is set for you; in a direct call it is not, and forgetting it gives a confusing validation error.</td></tr>
+            <tr><td><code>fundedWallet(pool, balance)</code></td><td>ledger, hot-accounts</td><td>A wallet funded by a real ledger posting, never by writing <code>balance_cents</code> directly, so cached balances and entries agree from the first cent.</td></tr>
+            <tr><td><code>onceMoreOnExhaustion(fn)</code></td><td>ledger</td><td>One more attempt when a <em>single</em> transaction ran out of retries. Unsafe for a pipeline of several transactions.</td></tr>
+            <tr><td><code>balanceOf</code>, <code>resum</code>, <code>wholeTableSum</code></td><td>ledger</td><td>Read the cached balance, re-sum an account's entries, sum the whole ledger.</td></tr>
+            <tr><td><code>outboxEventsFor(db, aggregateId)</code></td><td>kyc</td><td>Read the events a change wrote to <code>outbox_events</code>.</td></tr>
+            <tr><td><code>makeCall(() =&gt; server.url)</code></td><td>merchant-payments</td><td>Returns a <code>call(method, path, opts)</code> function: a small <code>fetch</code> wrapper that resolves to <code>{ status, json }</code>.</td></tr>
+            <tr><td><code>key()</code>, <code>post(o)</code></td><td>idempotency</td><td>Idempotency keys and raw POST requests for the M3 tests.</td></tr>
+          </tbody>
+        </table>
+        <p class="src">Source: <code>packages/ledger/test/helpers.ts</code>, <code>packages/kyc/test/helpers.ts</code>, <code>packages/merchant-payments/test/helpers.ts</code>, <code>packages/idempotency/test/helpers.ts</code>, <code>packages/ledger/src/index.ts</code></p>
+      </section>
+    </section>
+
+    <section id="running">
+      <h2>Running tests</h2>
+
+      <section id="prerequisites">
+        <h3>Before you start</h3>
+        <ul>
+          <li>Node 24.12 or newer, and <code>npm install</code> done (see <a href="setup.html">Setup &amp; config</a>).</li>
+          <li>Unit tests need nothing else.</li>
+          <li>Integration tests and <code>npm run verify</code> need the Docker stack up, migrated and bootstrapped (see <a href="docker.html">Docker</a> and <a href="setup.html">Setup &amp; config</a>). All three commands are safe to re-run:</li>
+        </ul>
+        <pre><code>npm run infra:up
+npm run db:migrate
+npm run infra:bootstrap</code></pre>
+        <p>Expected output: Compose reports the four containers healthy, then the last lines are</p>
+        <pre class="output"><code>{"level":30,"time":…,"applied":[…],"skipped":[…],"msg":"migrations complete"}
+…
+{"level":30,"time":…,"table":"IdempotencyKeys","bus":"wallet-events","msg":"bootstrap complete"}</code></pre>
+        <div class="warn"><strong>One full run at a time per database</strong><p>Every checkout of this repository on one machine, git worktrees included, uses the same Compose project (<code>name: wallet</code>) and therefore the same Postgres. Two full runs at once make statements queue behind each other and time out (see <a href="#ts-timeouts-deadlocks">Troubleshooting</a>). If someone else is running the suite, wait for them to finish.</p></div>
+        <p class="src">Source: <code>package.json</code>, <code>infra/compose.yaml</code>, <code>infra/migrate.ts</code>, <code>infra/bootstrap.ts</code>, <code>.env.example</code></p>
+      </section>
+
+      <section id="run-steps">
+        <h3>Commands, step by step</h3>
+        <p>In the expected output below, <code>…</code> stands for times, paths and lines that differ on your machine.</p>
+        <ol class="steps">
+          <li>
+            <h3>Run the whole gate: <code>npm run verify</code></h3>
+            <p>This is the command to run before every commit. It chains five scripts with <code>&amp;&amp;</code>, so it stops at the first one that fails.</p>
+            <pre><code>npm run verify</code></pre>
+            <table>
+              <thead><tr><th>Stage</th><th>Command</th><th>What it checks</th></tr></thead>
+              <tbody>
+                <tr><td><code>typecheck</code></td><td><code>tsc --noEmit</code></td><td>Type errors in all packages, services, tests, <code>infra/</code> and <code>vitest.config.ts</code>. Includes the compile-time fixture <code>packages/outbox/test/tx-nominal.type-test.ts</code>.</td></tr>
+                <tr><td><code>lint</code></td><td><code>eslint .</code></td><td>The project fences: <code>process.env</code> is read only in <code>packages/config/src/env.ts</code>; names such as <code>NODE_ENV</code> and <code>isLocal</code> are banned; production code never imports <code>@app/test-support</code>, <code>setPoolOverride</code> or <code>setPublisher</code>; the notifications tier never imports <code>@app/ledger</code>.</td></tr>
+                <tr><td><code>smoke</code></td><td><code>node --input-type=module -e "await import('@app/core')"</code></td><td>Node can load a workspace package's TypeScript source by package name. This is how every package loads the others with no build step.</td></tr>
+                <tr><td><code>test</code></td><td><code>vitest run --reporter=default --reporter=json --outputFile=.vitest-report.json</code></td><td>Both projects. Also writes <code>.vitest-report.json</code> (git-ignored), the input of the next stage.</td></tr>
+                <tr><td><code>coverage:audit</code></td><td><code>node --env-file=.env infra/coverage/audit.ts</code></td><td>Every requirement has a named test that passed in this run. Records the run in the database. See <a href="#coverage-audit">The coverage audit</a>.</td></tr>
+              </tbody>
+            </table>
+            <p>Expected output (abridged; times differ):</p>
+            <pre class="output"><code>&gt; verify
+&gt; npm run typecheck &amp;&amp; npm run lint &amp;&amp; npm run smoke &amp;&amp; npm run test &amp;&amp; npm run coverage:audit
+
+&gt; typecheck
+&gt; tsc --noEmit
+
+&gt; lint
+&gt; eslint .
+
+&gt; smoke
+&gt; node --input-type=module -e "await import('@app/core')"
+
+&gt; test
+&gt; vitest run --reporter=default --reporter=json --outputFile=.vitest-report.json
+
+ RUN  v3.2.7 /…/digital-wallet-system-design
+ …one line per test file…
+
+ Test Files  159 passed (159)
+      Tests  1481 passed (1481)
+   Start at  …
+   Duration  …
+JSON report written to /…/digital-wallet-system-design/.vitest-report.json
+
+&gt; coverage:audit
+&gt; node --env-file=.env infra/coverage/audit.ts
+
+{"level":30,"time":…,"runId":"…","ok":true,"gaps":0,"requirements":44,"msg":"coverage audit passed"}</code></pre>
+            <p>A full pass takes a few minutes (the CI workflow notes about 3 minutes locally; a recorded run with 3 workers took 233 s). Check the real exit code straight after:</p>
+            <pre><code>echo $?</code></pre>
+            <pre class="output"><code>0</code></pre>
+            <div class="warn"><strong>Careful</strong><p>Never write <code>npm run verify; echo "done"</code>. The <code>;</code> hides the exit code, so the shell reports success whatever the tests did.</p></div>
+          </li>
+          <li>
+            <h3>Run only the unit tests</h3>
+            <p>Fast, and no Docker needed. This script does not write <code>.vitest-report.json</code>.</p>
+            <pre><code>npm run test:unit</code></pre>
+            <p>Expected output (abridged):</p>
+            <pre class="output"><code> RUN  v3.2.7 /…/digital-wallet-system-design
+ ✓ |unit| packages/requests/test/allocate.test.ts (4 tests) …ms
+ …
+ Test Files  32 passed (32)
+      Tests  … passed (…)</code></pre>
+          </li>
+          <li>
+            <h3>Run only the integration tests</h3>
+            <p>Needs the stack. This script does not write <code>.vitest-report.json</code> either.</p>
+            <pre><code>npm run test:int</code></pre>
+            <p>Expected output (abridged):</p>
+            <pre class="output"><code> RUN  v3.2.7 /…/digital-wallet-system-design
+ ✓ |integration| packages/ledger/test/post-entries.int.test.ts (20 tests) …ms
+ …
+ Test Files  127 passed (127)
+      Tests  … passed (…)</code></pre>
+          </li>
+          <li>
+            <h3>Run one file</h3>
+            <p>Give the project and the path. A path is a filter that matches any part of a file's path, so <code>packages/ledger</code> would run every ledger integration file.</p>
+            <pre><code>npx vitest run --project integration packages/ledger/test/post-entries.int.test.ts</code></pre>
+            <p>Expected output:</p>
+            <pre class="output"><code> RUN  v3.2.7 /…/digital-wallet-system-design
+
+ ✓ |integration| packages/ledger/test/post-entries.int.test.ts (20 tests) …ms
+   ✓ …one line per test, 20 in all…
+
+ Test Files  1 passed (1)
+      Tests  20 passed (20)</code></pre>
+            <p>In a terminal, when a run has only one file, Vitest lists every test under the file line as <code>describe title &gt; test title</code>. With several files it lists only failures and slow tests (over 300 ms).</p>
+            <p><code>npm run test:int -- packages/ledger/test/post-entries.int.test.ts</code> does the same thing. Without <code>--project</code>, Vitest applies the filter to both projects, so <code>npx vitest run packages/ledger</code> runs the ledger's unit and integration files together.</p>
+          </li>
+          <li>
+            <h3>Run one test by name</h3>
+            <p><code>-t</code> (long form <code>--testNamePattern</code>) takes a regular expression and matches it against each test's name together with its <code>describe</code> titles, joined by spaces. A distinctive part of the test title is usually enough. Tests that do not match are reported as skipped (marked <code>↓</code>).</p>
+            <pre><code>npx vitest run --project unit packages/requests/test/allocate.test.ts -t "rejects non-integers"</code></pre>
+            <p>Expected output:</p>
+            <pre class="output"><code> ✓ |unit| packages/requests/test/allocate.test.ts (4 tests | 3 skipped) …ms
+   ↓ allocateEven &gt; 1: the spec table rows
+   ↓ allocateEven &gt; 2: exact divisions, small remainders, single participant, big odd total
+   ↓ allocateEven &gt; 3: property — Σ shares === total and max − min ≤ 1, across the whole range
+   ✓ allocateEven &gt; rejects non-integers, zero, negatives, and out-of-range n …ms
+
+ Test Files  1 passed (1)
+      Tests  1 passed | 3 skipped (4)</code></pre>
+            <p>In an integration file the file's <code>beforeAll</code> hooks still run in full (schema, migrations, server) even when only one test is selected.</p>
+          </li>
+          <li>
+            <h3>Watch mode</h3>
+            <p>Vitest runs the tests, then waits and re-runs the affected tests each time you save a file. Best for unit tests.</p>
+            <pre><code>npx vitest watch --project unit</code></pre>
+            <p>Expected output (after the first run):</p>
+            <pre class="output"><code> DEV  v3.2.7 /…/digital-wallet-system-design
+ …
+ PASS  Waiting for file changes...
+       press h to show help, press q to quit</code></pre>
+            <p>Watching integration files works too, but every re-run creates, migrates and drops a schema on the shared database. Stop with <kbd>q</kbd> while no run is in progress: a run killed part-way never reaches <code>afterAll</code> and leaves its schema behind (see <a href="#ts-orphan-schemas">Orphaned schemas</a>).</p>
+          </li>
+          <li>
+            <h3>Run the M3 race 50 times: <code>npm run test:m3</code></h3>
+            <p><strong>What M3 is.</strong> Requirement M3 in <code>requirements.md</code> is “idempotency under concurrency”. The easy case is a retry that arrives after the first attempt finished. The hard case is a retry that arrives <em>while the first attempt is still inside its database transaction</em>. The protocol writes the key with status <code>processing</code> before any ledger work, so the concurrent retry gets <code>409 request_still_processing</code> instead of racing the original into the ledger.</p>
+            <p><strong>What the test does.</strong> <code>packages/idempotency/test/m3-race.int.test.ts</code> sends two identical requests with the same key at the same moment. The handler holds its transaction open with <code>SELECT pg_sleep(0.2)</code>. Each round must produce exactly one <code>200</code>, one <code>409</code> with <code>Retry-After: 1</code>, and exactly one row written: the row count is the proof the handler ran once. The test repeats this 50 times, then checks that a later retry replays the stored <code>200</code> with the header <code>Idempotent-Replay: true</code>.</p>
+            <p><strong>Why 50 runs.</strong> A race condition can pass many times and fail once. The foundation spec requires both the 50 rounds inside the test and 50 consecutive runs of the file at the final audit. The script loops <code>vitest run</code> 50 times and stops at the first failure (<code>|| exit 1</code>). Each run spends at least 10 s in its deliberate 0.2 s sleeps alone, so the whole loop takes more than 8 minutes.</p>
+            <pre><code>npm run test:m3</code></pre>
+            <p>Expected output, repeated 50 times, then exit code 0:</p>
+            <pre class="output"><code> ✓ |integration| packages/idempotency/test/m3-race.int.test.ts (1 test) …ms
+   ✓ M3: two identical concurrent requests &gt; yields exactly one 200, one 409, and ONE handler execution — 50 times …ms
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)</code></pre>
+          </li>
+        </ol>
+        <p class="src">Source: <code>package.json</code>, <code>vitest.config.ts</code>, <code>eslint.config.js</code>, <code>packages/idempotency/test/m3-race.int.test.ts</code>, <code>requirements.md</code> (§7, M3), <code>01-foundation/spec.md</code> (§12.18), <code>.github/workflows/verify.yml</code>, <code>BUILD-GUIDE.md</code> (§5, §7, §8)</p>
+      </section>
+    </section>
+
+    <section id="writing">
+      <h2>Writing tests</h2>
+      <p>The project rule is test-first: write the failing test, watch it fail, then implement. The worked examples below use only real imports and helpers from the repository, and they type-check under the repository's strict settings.</p>
+
+      <section id="write-unit-test">
+        <h3>(a) A new unit test</h3>
+        <ol class="steps">
+          <li>
+            <h4>Pick code with no I/O</h4>
+            <p>A unit test suits pure code: same input, same output, no database. This example uses <code>allocateEven(totalCents, n)</code> from <code>packages/requests/src/allocate.ts</code>, which splits an amount in integer cents into <code>n</code> shares that differ by at most one cent and throws a <code>ValidationError</code> for bad input.</p>
+          </li>
+          <li>
+            <h4>Create the file</h4>
+            <p>Create <code>packages/requests/test/split-pennies.test.ts</code>. The name ends in <code>.test.ts</code> and not <code>.int.test.ts</code>, so it runs in the unit project.</p>
+            <pre><code>import { ValidationError } from '@app/core';
+import { describe, expect, it } from 'vitest';
+import { allocateEven } from '../src/allocate.ts';
+
+describe('allocateEven, worked example', () =&gt; {
+  it('gives the leftover cent to the first participant', () =&gt; {
+    expect(allocateEven(10, 3)).toEqual([4, 3, 3]);
+  });
+
+  it('never loses or invents a cent', () =&gt; {
+    const shares = allocateEven(1_001, 4);
+    expect(shares).toEqual([251, 250, 250, 250]);
+    expect(shares.reduce((sum, share) =&gt; sum + share, 0)).toBe(1_001);
+  });
+
+  it('rejects a total of zero', () =&gt; {
+    expect(() =&gt; allocateEven(0, 3)).toThrow(ValidationError);
+  });
+});</code></pre>
+          </li>
+          <li>
+            <h4>Understand each line</h4>
+            <table>
+              <thead><tr><th>Code</th><th>What it does</th></tr></thead>
+              <tbody>
+                <tr><td><code>import { ValidationError } from '@app/core'</code></td><td>The error class <code>allocateEven</code> throws for bad input, from the shared core package.</td></tr>
+                <tr><td><code>import { describe, expect, it } from 'vitest'</code></td><td>Vitest's building blocks: <code>describe</code> groups tests, <code>it</code> declares one test, <code>expect</code> makes an assertion. They must be imported, because the configuration does not turn on Vitest's globals.</td></tr>
+                <tr><td><code>import { allocateEven } from '../src/allocate.ts'</code></td><td>The code under test, by relative path. The <code>.ts</code> extension is required: Node runs the TypeScript directly, with no build step.</td></tr>
+                <tr><td><code>describe('allocateEven, worked example', …)</code></td><td>The group title. It becomes the first part of each test's full name, <code>allocateEven, worked example &gt; …</code>, which the coverage audit uses.</td></tr>
+                <tr><td><code>expect(allocateEven(10, 3)).toEqual([4, 3, 3])</code></td><td>10 cents for 3 people is 3 each with 1 cent left over; the first share gets it. <code>toEqual</code> compares arrays by value. The function returns <code>Money[]</code>; <code>Money</code> is a plain number with a type-only label, so it compares equal to ordinary numbers.</td></tr>
+                <tr><td><code>const shares = allocateEven(1_001, 4)</code></td><td>1,001 cents for 4 people. <code>1_001</code> is 1001 written with a digit separator.</td></tr>
+                <tr><td><code>expect(shares).toEqual([251, 250, 250, 250])</code></td><td>The exact shares.</td></tr>
+                <tr><td><code>expect(shares.reduce(…)).toBe(1_001)</code></td><td>The property that matters for money: the shares add back up to the total. <code>toBe</code> compares with <code>Object.is</code>, which suits numbers.</td></tr>
+                <tr><td><code>expect(() =&gt; allocateEven(0, 3)).toThrow(ValidationError)</code></td><td>The call is wrapped in a function so <code>expect</code> can catch what it throws; <code>toThrow(ValidationError)</code> checks the class of the error.</td></tr>
+              </tbody>
+            </table>
+          </li>
+          <li>
+            <h4>Run it</h4>
+            <pre><code>npx vitest run --project unit packages/requests/test/split-pennies.test.ts</code></pre>
+            <p>Expected output:</p>
+            <pre class="output"><code> RUN  v3.2.7 /…/digital-wallet-system-design
+
+ ✓ |unit| packages/requests/test/split-pennies.test.ts (3 tests) …ms
+   ✓ allocateEven, worked example &gt; gives the leftover cent to the first participant …ms
+   ✓ allocateEven, worked example &gt; never loses or invents a cent …ms
+   ✓ allocateEven, worked example &gt; rejects a total of zero …ms
+
+ Test Files  1 passed (1)
+      Tests  3 passed (3)</code></pre>
+          </li>
+          <li>
+            <h4>Watch it fail once</h4>
+            <p>A test that cannot fail proves nothing. Change <code>[4, 3, 3]</code> to <code>[3, 3, 4]</code>, run the same command, and check that it fails for the reason you expect. Then change it back.</p>
+            <p>Expected output (abridged):</p>
+            <pre class="output"><code>AssertionError: expected [ 4, 3, 3 ] to deeply equal [ 3, 3, 4 ]
+…
+ Test Files  1 failed (1)
+      Tests  1 failed | 2 passed (3)</code></pre>
+          </li>
+        </ol>
+        <p class="src">Source: <code>packages/requests/src/allocate.ts</code>, <code>packages/requests/test/allocate.test.ts</code>, <code>packages/core/src/errors.ts</code>, <code>project-manifest.md</code> (§6, item 10)</p>
+      </section>
+
+      <section id="write-integration-test">
+        <h3>(b) A new integration test</h3>
+        <p>This example is modelled on <code>packages/ledger/test/transfers.api.int.test.ts</code>. It seeds two users, funds one through the ledger's public write path, calls <code>POST /v1/transfers</code> over real HTTP, and then checks the response, the database and the events written in the same transaction.</p>
+        <ol class="steps">
+          <li>
+            <h4>Make sure the stack is ready</h4>
+            <p>The Docker stack must be up, migrated and bootstrapped (see <a href="#prerequisites">Before you start</a>).</p>
+          </li>
+          <li>
+            <h4>Create the file</h4>
+            <p>Create <code>packages/ledger/test/transfer-example.int.test.ts</code>. The <code>.int.test.ts</code> ending puts it in the integration project.</p>
+            <pre><code>import { newId } from '@app/core';
+import { query, withTransaction } from '@app/db';
+import {
+  authHeader,
+  idempotencyHeader,
+  useTestDynamoTable,
+  useTestSchema,
+  useTestServer,
+} from '@app/test-support';
+import { beforeEach, describe, expect, it } from 'vitest';
+import {
+  allowAllIdentityGate,
+  allowAllRiskGate,
+  ensureChartOfAccounts,
+  findDrift,
+  ledgerRoutes,
+  postEntries,
+  wholeLedgerSum,
+} from '../src/index.ts';
+import { balanceOf, cents, FUNDING_CLEARING, onceMoreOnExhaustion, withCtx } from './helpers.ts';
+
+const db = useTestSchema();
+useTestDynamoTable();
+const server = useTestServer(
+  ledgerRoutes({ riskGate: allowAllRiskGate, identityGate: allowAllIdentityGate }),
+);
+
+interface Person {
+  userId: string;
+  accountId: string;
+}
+
+/** A user with a handle and a USD wallet, funded through the ledger's own write path. */
+async function person(handle: string, fundedCents: number): Promise&lt;Person&gt; {
+  const userId = newId('usr');
+  await db.pool.query('INSERT INTO users (id, handle) VALUES ($1, $2)', [userId, handle]);
+  const accountId = newId('acc');
+  await db.pool.query(
+    `INSERT INTO accounts (id, kind, owner_id, currency) VALUES ($1, 'user_wallet', $2, 'USD')`,
+    [accountId, userId],
+  );
+  if (fundedCents &gt; 0) {
+    await onceMoreOnExhaustion(() =&gt;
+      withCtx(() =&gt;
+        withTransaction(
+          (tx) =&gt;
+            postEntries(tx, {
+              refId: newId('ref'),
+              legs: [
+                { accountId: FUNDING_CLEARING, direction: 'debit', amountCents: cents(fundedCents) },
+                { accountId, direction: 'credit', amountCents: cents(fundedCents) },
+              ],
+            }),
+          { isolation: 'serializable' },
+        ),
+      ),
+    );
+  }
+  return { userId, accountId };
+}
+
+describe('POST /v1/transfers, worked example', () =&gt; {
+  let sender: Person;
+  let recipient: Person;
+
+  beforeEach(async () =&gt; {
+    await ensureChartOfAccounts(db.pool);
+    sender = await person('sender_example', 50_000);
+    recipient = await person('recipient_example', 0);
+  });
+
+  it('moves 25.00 from sender to recipient and records two events', async () =&gt; {
+    const res = await fetch(`${server.url}/v1/transfers`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...authHeader({ userId: sender.userId }),
+        ...idempotencyHeader(),
+      },
+      body: JSON.stringify({ toHandle: 'recipient_example', amountCents: 2_500, currency: 'USD' }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { transferId: string; newAvailableBalanceCents: number };
+    expect(body.newAvailableBalanceCents).toBe(47_500);
+
+    expect((await balanceOf(sender.accountId)).balance).toBe(47_500n);
+    expect((await balanceOf(recipient.accountId)).balance).toBe(2_500n);
+    expect(await wholeLedgerSum()).toBe(0n);
+    expect(await findDrift()).toEqual([]);
+
+    const { rows: header } = await query&lt;{ ref_id: string }&gt;(
+      'SELECT ref_id FROM transactions WHERE id = $1',
+      [body.transferId],
+    );
+    const refId = header[0]?.ref_id ?? '';
+    const { rows: events } = await query&lt;{ type: string }&gt;(
+      'SELECT type FROM outbox_events WHERE aggregate_id = ANY($1)',
+      [[body.transferId, refId]],
+    );
+    expect(events.map((e) =&gt; e.type).sort()).toEqual(['ledger.posted', 'transfer.completed']);
+  });
+});</code></pre>
+          </li>
+          <li>
+            <h4>Understand each part</h4>
+            <table>
+              <thead><tr><th>Code</th><th>What it does and why</th></tr></thead>
+              <tbody>
+                <tr><td><code>import { newId } from '@app/core'</code></td><td>Makes ids in the project's format, such as <code>usr_…</code> and <code>acc_…</code>. The <code>users</code> table checks the id's shape, so a hand-typed id such as <code>'u1'</code> is rejected.</td></tr>
+                <tr><td><code>import { query, withTransaction } from '@app/db'</code></td><td><code>query</code> runs one statement on the process pool, which <code>useTestSchema</code> has pointed at this file's schema. <code>withTransaction</code> runs a function in a transaction and retries serialization failures.</td></tr>
+                <tr><td><code>import { … } from '@app/test-support'</code></td><td>The harness helpers described <a href="#test-support-exports">above</a>.</td></tr>
+                <tr><td><code>import { … } from '../src/index.ts'</code></td><td>The ledger package's public surface: its routes, the two allow-all gates, <code>postEntries</code> (the one write path for money), <code>ensureChartOfAccounts</code>, and two whole-ledger checks.</td></tr>
+                <tr><td><code>import { … } from './helpers.ts'</code></td><td>Existing ledger fixtures: <code>balanceOf</code>, <code>cents</code> (a number to <code>Money</code>), the funding account id, the bounded retry and the request-context wrapper.</td></tr>
+                <tr><td><code>const db = useTestSchema()</code></td><td>This file gets its own migrated schema; <code>db.pool</code> is a separate pool into it.</td></tr>
+                <tr><td><code>useTestDynamoTable()</code></td><td>The transfer route is idempotent: it stores every <code>Idempotency-Key</code> in DynamoDB (LocalStack). This gives the file a private table.</td></tr>
+                <tr><td><code>const server = useTestServer(ledgerRoutes({ … }))</code></td><td>Starts the real HTTP server with the ledger's routes on a random local port. The allow-all gates switch off risk scoring and KYC screening, which this test is not about.</td></tr>
+                <tr><td><code>INSERT INTO users …</code>, <code>INSERT INTO accounts …</code></td><td>Seeds a user with a handle (so the recipient can be found by handle) and a <code>user_wallet</code> account, with plain SQL through <code>db.pool</code>, exactly as <code>transfers.api.int.test.ts</code> does. The ledger package has no function that creates a user.</td></tr>
+                <tr><td><code>postEntries(tx, { refId, legs: [ … ] })</code></td><td>Funds the wallet through the ledger: a debit of <code>acc_funding_clearing_usd</code> and a credit of the wallet, which sum to zero. The cached balance and the entries agree from the first cent. Never write <code>balance_cents</code> directly.</td></tr>
+                <tr><td><code>withCtx(…)</code>, <code>withTransaction(…, { isolation: 'serializable' })</code>, <code>onceMoreOnExhaustion(…)</code></td><td><code>withCtx</code> supplies the correlation id the posting's outbox event needs. <code>postEntries</code> is documented to run inside a <code>SERIALIZABLE</code> transaction. <code>onceMoreOnExhaustion</code> retries once if this single transaction ran out of retries under load.</td></tr>
+                <tr><td><code>beforeEach(… ensureChartOfAccounts(db.pool) …)</code></td><td>Tables are emptied after every test, system accounts included, so the chart of accounts and both people are re-created before each test.</td></tr>
+                <tr><td><code>fetch(`${server.url}/v1/transfers`, …)</code></td><td>A real HTTP request to the running server. The repository's tests do this rather than using Fastify's <code>inject()</code>.</td></tr>
+                <tr><td><code>...authHeader({ userId: sender.userId })</code></td><td>A signed token for the sender, with the <code>wallet:read</code> and <code>wallet:write</code> scopes. The route requires <code>wallet:write</code>.</td></tr>
+                <tr><td><code>...idempotencyHeader()</code></td><td>A fresh <code>Idempotency-Key</code>. Without one the route answers <code>400</code>.</td></tr>
+                <tr><td><code>body: JSON.stringify({ toHandle, amountCents: 2_500, currency: 'USD' })</code></td><td>Send 2,500 cents (25.00) to the recipient's handle. Money is always integer cents.</td></tr>
+                <tr><td><code>expect(res.status).toBe(200)</code>, <code>newAvailableBalanceCents</code></td><td>The response: success, and the sender's new available balance, 50,000 − 2,500 = 47,500.</td></tr>
+                <tr><td><code>balanceOf(…)</code> twice</td><td>The database: both cached balances moved. The helper returns <code>bigint</code>, hence <code>47_500n</code>.</td></tr>
+                <tr><td><code>wholeLedgerSum()</code>, <code>findDrift()</code></td><td>Whole-ledger checks: every entry adds up to zero, and no account's cached balance differs from the sum of its entries.</td></tr>
+                <tr><td><code>SELECT ref_id FROM transactions …</code></td><td>The transfer's header row gives the <code>ref_id</code> of its posting.</td></tr>
+                <tr><td><code>SELECT type FROM outbox_events …</code> and the last <code>expect</code></td><td>The events: exactly one <code>ledger.posted</code> (its aggregate is the posting's <code>ref_id</code>) and one <code>transfer.completed</code> (its aggregate is the transfer), written in the same transaction as the money. Sorting makes the comparison independent of row order.</td></tr>
+              </tbody>
+            </table>
+          </li>
+          <li>
+            <h4>Run it</h4>
+            <pre><code>npx vitest run --project integration packages/ledger/test/transfer-example.int.test.ts</code></pre>
+            <p>Expected output:</p>
+            <pre class="output"><code> RUN  v3.2.7 /…/digital-wallet-system-design
+
+ ✓ |integration| packages/ledger/test/transfer-example.int.test.ts (1 test) …ms
+   ✓ POST /v1/transfers, worked example &gt; moves 25.00 from sender to recipient and records two events …ms
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)</code></pre>
+          </li>
+          <li>
+            <h4>Prove it can fail</h4>
+            <p>Change <code>toBe(47_500)</code> on the response body to <code>toBe(47_000)</code> and run it again. Then change it back.</p>
+            <p>Expected output (abridged):</p>
+            <pre class="output"><code>AssertionError: expected 47500 to be 47000 // Object.is equality
+…
+ Test Files  1 failed (1)
+      Tests  1 failed (1)</code></pre>
+          </li>
+          <li>
+            <h4>Optional: check what the publisher would send</h4>
+            <p>The rows in <code>outbox_events</code> are what the transaction wrote. To see what the publisher would hand to EventBridge, swap in <code>capturingPublisher</code> and drain the outbox, as <code>packages/outbox/test/publisher-tick.int.test.ts</code> does. Add these lines to the file:</p>
+            <pre><code>import { eventBridgePublisher, setPublisher } from '@app/outbox';
+import { capturingPublisher, drainOutbox } from '@app/test-support';
+import { afterAll } from 'vitest';
+
+const cap = capturingPublisher();
+
+beforeEach(() =&gt; {
+  cap.clear();
+  setPublisher(cap.publisher);
+});
+
+afterAll(() =&gt; {
+  setPublisher(eventBridgePublisher());
+});
+
+// …and at the end of the test:
+await drainOutbox();
+expect(cap.events.map((e) =&gt; e.type)).toContain('transfer.completed');</code></pre>
+            <p><code>setPublisher</code> replaces the process-wide publisher, so the <code>afterAll</code> puts the EventBridge publisher back. <code>cap.events</code> also holds the <code>ledger.posted</code> events from the funding postings, hence <code>toContain</code> rather than an exact list.</p>
+          </li>
+        </ol>
+        <p class="src">Source: <code>packages/ledger/test/transfers.api.int.test.ts</code>, <code>packages/ledger/test/helpers.ts</code>, <code>packages/ledger/src/index.ts</code>, <code>packages/ledger/src/routes.ts</code>, <code>packages/outbox/test/publisher-tick.int.test.ts</code>, <code>packages/test-support/src/</code></p>
+      </section>
+
+      <section id="deterministic-tests">
+        <h3>(c) Making tests deterministic</h3>
+        <p>A deterministic test gives the same result on every run. The repository uses five techniques.</p>
+        <ol class="steps">
+          <li>
+            <h4>Pass a clock in; move it with <code>TestClock</code></h4>
+            <p>Code that depends on time takes a <code>Clock</code> from <code>@app/clock</code> instead of calling <code>new Date()</code>. Production passes <code>systemClock</code>; a test passes a <code>TestClock</code> and moves it. From <code>packages/kyc/test/application.int.test.ts</code>, where a 72-hour manual review resolves in milliseconds:</p>
+            <pre><code>function freshDeps(): KycDeps &amp; {
+  provider: SimulatedKycProvider;
+  screener: SimulatedSanctionsScreener;
+  clock: TestClock;
+} {
+  const clock = new TestClock(new Date('2026-07-05T12:00:00Z'));
+  return {
+    clock,
+    provider: new SimulatedKycProvider({ clock }),
+    screener: new SimulatedSanctionsScreener({ clock }),
+  };
+}
+…
+  it('a 72-hour manual review resolves in milliseconds of wall clock (TestClock)', async () =&gt; {
+    const started = Date.now();
+    const deps = freshDeps();
+    const id = await readySubject();
+    deps.provider.control.program(id, {
+      outcome: 'manual_review',
+      reasonCode: 'name_variant',
+      resolveAfterMs: 72 * 3600_000,
+      resolveAs: 'approved',
+    });
+
+    await ctx(() =&gt; submitApplication(id, deps));
+    const poller = createVerdictPoller(deps);
+    await ctx(async () =&gt; void (await poller.tick()));
+    expect(await statusOf(id)).toBe('manual_review');
+    …
+    deps.clock.advance(72 * 3600_000 + 1);
+    await ctx(async () =&gt; void (await poller.tick()));
+    expect(await statusOf(id)).toBe('approved');
+    …
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });</code></pre>
+            <ul>
+              <li><code>new TestClock(new Date('2026-07-05T12:00:00Z'))</code> starts time at a fixed instant, so every run sees the same dates.</li>
+              <li>The same clock goes to the simulated provider and screener, so all parts agree on “now”.</li>
+              <li><code>control.program(…)</code> scripts the vendor: put this subject in manual review and resolve it as approved after 72 hours.</li>
+              <li><code>poller.tick()</code> is called directly, so the test decides exactly when the background job runs.</li>
+              <li><code>deps.clock.advance(72 * 3600_000 + 1)</code> jumps 72 hours and 1 ms forward instantly; the next tick sees the verdict.</li>
+              <li>The last line proves the whole test took under 5 s of real time.</li>
+            </ul>
+          </li>
+          <li>
+            <h4>Move rail time with the simulator clock</h4>
+            <p>Rail tests share one clock through the database. From <code>packages/money-movement/test/saga.int.test.ts</code>:</p>
+            <pre><code>const sim: SimControl = makeSimControl();
+const bank = new SimulatedBankRail({ clock: sim.clock });
+const card = new SimulatedCardRail({ clock: sim.clock });
+…
+beforeEach(async () =&gt; {
+  await sim.resetAll();
+  // Pin mid-week (04's lesson): T+1/T+2 arithmetic must not silently cross a weekend.
+  const now = await sim.clock.now();
+  const tuesday = new Date(now);
+  tuesday.setUTCHours(16, 0, 0, 0);
+  do {
+    tuesday.setUTCDate(tuesday.getUTCDate() + 1);
+  } while (new Date(`${tuesday.toISOString().slice(0, 10)}T12:00:00Z`).getUTCDay() !== 2);
+  await sim.clock.setTo(tuesday);
+  await ensureChartOfAccounts(db.pool);
+});</code></pre>
+            <ul>
+              <li><code>sim.resetAll()</code> clears programmed outcomes and scheduled simulator events, and resets the clock.</li>
+              <li>The loop finds the next Tuesday at 16:00 UTC and <code>setTo</code> moves the clock there. Business-day arithmetic then never crosses a weekend by accident, whatever day the test runs.</li>
+              <li>Later, <code>sim.clock.advance({ businessDays: 1 })</code> or <code>{ days: n }</code> moves time forward; it returns only after every simulator event due in that interval has fired.</li>
+            </ul>
+          </li>
+          <li>
+            <h4>Seed every random choice</h4>
+            <p>Never let <code>Math.random()</code> decide what a test does. Use a fixed seed and a small generator, and put the seed in every assertion message so a failure can be replayed. Every property test uses this generator:</p>
+            <pre><code>const SEED = 0x5eed_1234;
+
+function makeRng(seed: number): () =&gt; number {
+  let s = seed &gt;&gt;&gt; 0;
+  return () =&gt; {
+    // Numerical Recipes LCG. Not cryptographic — it only has to be reproducible.
+    s = (Math.imul(s, 1_664_525) + 1_013_904_223) &gt;&gt;&gt; 0;
+    return s / 0x1_0000_0000;
+  };
+}</code></pre>
+            <p><code>makeRng(SEED)</code> returns a function that yields numbers from 0 up to (not including) 1, the same sequence on every run. <code>&gt;&gt;&gt; 0</code> keeps the state a 32-bit unsigned integer, and dividing by 2<sup>32</sup> scales it. Assertions then read <code>expect(value, `seed ${SEED}`)</code>. Unit tests do the same: <code>packages/requests/test/allocate.test.ts</code> adds a randomised layer seeded with <code>0x08_08_08</code>.</p>
+          </li>
+          <li>
+            <h4>Fake the JavaScript clock only when code reads it directly</h4>
+            <p>For timer-driven code, Vitest's fake timers move time instantly: <code>packages/core/test/metrics.test.ts</code> calls <code>vi.advanceTimersByTime(30_000)</code> to test a periodic emitter. They also prove code does <em>not</em> depend on the process clock. From <code>packages/ledger/test/holds.int.test.ts</code>:</p>
+            <pre><code>vi.useFakeTimers();
+try {
+  vi.setSystemTime(new Date(Date.now() + 3_600_000)); // app thinks an hour passed
+  expect(await tx((t) =&gt; claimExpiredHolds(t))).not.toContain(hold.id);
+} finally {
+  vi.useRealTimers();
+}</code></pre>
+            <p>The test is named “uses the DATABASE clock — an hour of app-clock skew changes nothing”. The hold expires 10 minutes from now. Moving the process clock an hour ahead must not expire it, because <code>claimExpiredHolds</code> compares expiry with the database clock. Always restore real timers in <code>finally</code>, or later tests inherit the fake clock.</p>
+          </li>
+          <li>
+            <h4>Wait for a condition, not for a fixed time</h4>
+            <p>A fixed sleep is either too short under load or wastes time. <code>waitFor</code> checks a condition until it holds or a deadline passes. From <code>packages/outbox/test/run-publisher.int.test.ts</code>:</p>
+            <pre><code>const loop = runPublisher({ signal: controller.signal });
+await waitFor(() =&gt; delivered.length === 3, { timeoutMs: 10_000 });
+controller.abort();
+await loop;</code></pre>
+          </li>
+        </ol>
+        <p class="src">Source: <code>packages/clock/src/index.ts</code>, <code>packages/kyc/test/application.int.test.ts</code>, <code>packages/money-movement/test/saga.int.test.ts</code>, <code>packages/rails/src/control.ts</code>, <code>packages/rails/src/clock.ts</code>, <code>packages/ledger/test/ledger.invariants.property.int.test.ts</code>, <code>packages/requests/test/allocate.test.ts</code>, <code>packages/core/test/metrics.test.ts</code>, <code>packages/ledger/test/holds.int.test.ts</code>, <code>packages/outbox/test/run-publisher.int.test.ts</code></p>
+      </section>
+    </section>
+
+    <section id="property-tests">
+      <h2>Property tests</h2>
+      <p>A property test does not check one scenario. It generates a long, random-looking but repeatable sequence of valid operations, then checks invariants that must hold whatever order the operations landed in. Each of the four follows the same structure:</p>
+      <ol>
+        <li><strong>A fixed seed</strong>, written as a hexadecimal constant.</li>
+        <li><strong>A seeded generator</strong>, the <code>makeRng</code> shown above, used for every choice: which operation, which account, which amount.</li>
+        <li><strong>Set-up through the real write paths</strong>, for example wallets funded by real postings.</li>
+        <li><strong>Generated traffic</strong>: a loop picks an operation by comparing a random number with thresholds. Outcomes that are legal in a random sequence, such as insufficient funds, are caught and ignored; any other error fails the test.</li>
+        <li><strong>Vacuity guards</strong>: assertions that the run really exercised the paths, for example a minimum number of applied operations, or a count for each kind of event.</li>
+        <li><strong>Invariants</strong>, each assertion message carrying <code>seed ${SEED}</code>, so a failure names the sequence that broke it.</li>
+      </ol>
+      <table>
+        <thead><tr><th>File</th><th>Seed</th><th>What it generates</th><th>Vacuity guards</th><th>Requirement</th></tr></thead>
+        <tbody>
+          <tr><td><code>packages/ledger/test/ledger.invariants.property.int.test.ts</code></td><td><code>0x5eed_1234</code></td><td>500 mixed operations: transfers, three-leg fee postings, holds placed, settled and released</td><td>more than 200 operations applied</td><td>N1</td></tr>
+          <tr><td><code>packages/cards/test/invariants.property.int.test.ts</code></td><td><code>0x14_ca2d</code></td><td>300 card network messages: authorizations, increments, reversals, clearings of every shape, refunds, expiry, freezes and replays</td><td>more than 20 card reservations; more than 100 balance updates in the audit history</td><td>F13</td></tr>
+          <tr><td><code>packages/reconciliation/test/card-settlement.property.int.test.ts</code></td><td><code>0x15_5e77</code></td><td>Six days of settlement reports with random drops, amount changes, double settlements, amended re-sends, redeliveries and crashes mid-file</td><td>at least one crash-resume; more than 10 matches; more than 3 breaks</td><td>F14</td></tr>
+          <tr><td><code>packages/reconciliation/test/chargeback.property.int.test.ts</code></td><td><code>0x16_cb_5e</code></td><td>Disputes, filings, representments, ticks and reports</td><td>more than 5 filings; each of 13 named paths taken at least once</td><td>F15</td></tr>
+        </tbody>
+      </table>
+      <p>An excerpt from the ledger property test. Lines marked <code>…</code> are left out; the first one is the <code>makeRng</code> function shown in “Seed every random choice” above.</p>
+      <pre><code>const SEED = 0x5eed_1234;
+…
+const db = useTestSchema();
+
+function tx&lt;T&gt;(fn: (t: Parameters&lt;typeof postEntries&gt;[0]) =&gt; Promise&lt;T&gt;): Promise&lt;T&gt; {
+  return withCtx(() =&gt; withTransaction(fn, { isolation: 'serializable' }));
+}
+
+describe('§9.8 ledger invariants under a random operation sequence', () =&gt; {
+  it('holds all five invariants after 500 mixed operations', async () =&gt; {
+    const rng = makeRng(SEED);
+    const pick = &lt;T&gt;(xs: T[]): T =&gt; xs[Math.floor(rng() * xs.length)] as T;
+
+    const wallets: string[] = [];
+    for (let i = 0; i &lt; 6; i += 1) wallets.push(await fundedWallet(db.pool, 100_000));
+    const merchants: string[] = [];
+    for (let i = 0; i &lt; 2; i += 1) merchants.push(await openAccount(db.pool, 'merchant_payout'));
+
+    const openHolds: string[] = [];
+    let applied = 0;
+    // Exact leg accounting per applied op, so invariant 5 below can assert EQUALITY.
+    let expectedLegs = 0;
+
+    for (let step = 0; step &lt; 500; step += 1) {
+      const amount = Math.floor(rng() * 200) + 1;
+      const roll = rng();
+      let legsThisOp = 0;
+
+      try {
+        if (roll &lt; 0.45) {
+          // transfer
+          …
+        } else if (roll &lt; 0.6) {
+          // three-leg fee posting — 07's shape
+          …
+        } else if (roll &lt; 0.8) {
+          const hold = await tx((t) =&gt;
+            placeHold(t, {
+              …
+            }),
+          );
+          openHolds.push(hold.id);
+          legsThisOp = 2;
+        } else if (openHolds.length &gt; 0 &amp;&amp; roll &lt; 0.9) {
+          const id = openHolds.splice(Math.floor(rng() * openHolds.length), 1)[0] ?? '';
+          await tx((t) =&gt; settleHold(t, id, { counterpartyAccountId: pick(merchants) }));
+          legsThisOp = 4;
+        } else if (openHolds.length &gt; 0) {
+          const id = openHolds.splice(Math.floor(rng() * openHolds.length), 1)[0] ?? '';
+          await tx((t) =&gt; releaseHold(t, id, 'property-test'));
+          legsThisOp = 2;
+        } else {
+          continue;
+        }
+        applied += 1;
+        expectedLegs += legsThisOp;
+      } catch (e) {
+        // Insufficient funds is a legal outcome of a random sequence; anything else is not.
+        const code = (e as { code?: string }).code;
+        if (code !== 'insufficient_funds') throw e;
+      }
+    }
+
+    // The sequence must have actually done something, or every invariant below is vacuous.
+    expect(applied, `seed ${SEED} applied too few operations`).toBeGreaterThan(200);
+
+    // 1. The whole table sums to exactly zero. No WHERE clause, no tolerance.
+    expect(await wholeLedgerSum(), `seed ${SEED}`).toBe(0n);
+
+    // 2. Every account's materialized pair equals its resum.
+    expect(await findDrift(), `seed ${SEED}`).toEqual([]);
+    …
+  }, 300_000);
+});</code></pre>
+      <p>Its five invariants: the whole ledger sums to zero; no account's cached balance drifts from its entries; no wallet or merchant account ever went negative, checked by replaying the entries in commit order; every <code>ref_id</code> group sums to zero; and the entry count is exactly the funding legs plus the legs of every applied operation. A last check confirms that no account is left with a pending amount but no open hold. The test allows itself 300 s.</p>
+      <ol class="steps">
+        <li>
+          <h4>Run a property test</h4>
+          <pre><code>npx vitest run --project integration packages/ledger/test/ledger.invariants.property.int.test.ts</code></pre>
+          <pre class="output"><code> ✓ |integration| packages/ledger/test/ledger.invariants.property.int.test.ts (1 test) …ms
+   ✓ §9.8 ledger invariants under a random operation sequence &gt; holds all five invariants after 500 mixed operations …ms
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)</code></pre>
+        </li>
+        <li>
+          <h4>Read a failure</h4>
+          <p>The message starts with the seed in decimal; for this file it is <code>seed 1592594996</code>. Running the file again with the same <code>SEED</code> replays exactly the same sequence, so you can debug it.</p>
+        </li>
+        <li>
+          <h4>Try another sequence</h4>
+          <p>Change <code>SEED</code> locally and run the file. If a new seed finds a bug, fix the bug; whether to keep the new seed is a separate, deliberate change.</p>
+        </li>
+      </ol>
+      <p class="src">Source: <code>packages/ledger/test/ledger.invariants.property.int.test.ts</code>, <code>packages/cards/test/invariants.property.int.test.ts</code>, <code>packages/reconciliation/test/card-settlement.property.int.test.ts</code>, <code>packages/reconciliation/test/chargeback.property.int.test.ts</code>, <code>infra/coverage/requirements.yaml</code></p>
+    </section>
+
+    <section id="coverage-audit">
+      <h2>The coverage audit</h2>
+      <p>The coverage audit is the last stage of <code>npm run verify</code>. It proves every requirement is backed by a named test that passed in this run, and it fails the build otherwise. It needs three inputs:</p>
+      <ul>
+        <li><code>requirements.md</code>: the requirement ids are <em>parsed</em> from it, never copied by hand. F ids are functional requirements (§2), N non-functional (§3), M core mechanisms (§7) and X exclusions (§10). There are 44: F1–F15, N1–N10, M1–M9 and X1–X10.</li>
+        <li><code>infra/coverage/requirements.yaml</code>: the map from each id to the split or splits that claim it and the names of the tests that prove it. It is reviewed like code.</li>
+        <li><code>.vitest-report.json</code>: written by <code>npm test</code>. The audit reads each test's outcome from it.</li>
+      </ul>
+      <p>An owned requirement and a shared one, from the map:</p>
+      <pre><code>- id: F6
+  statement: P2P by handle, phone or QR
+  disposition: owned
+  claims:
+    - split: 02-ledger-core
+      role: sole
+      tests:
+        - "§5.1 POST /v1/transfers &gt; resolves by handle, by phone and by QR to the same recipient"
+- id: N6
+  statement: Strong on the ledger, eventual elsewhere
+  disposition: shared
+  claims:
+    - split: 02-ledger-core
+      role: strong — balance, single-transaction read-your-write
+      tests:
+        - "§5.1 POST /v1/transfers &gt; newAvailableBalanceCents matches a subsequent GET /v1/wallets/me"
+    - split: 09-read-side
+      role: eventual — index lag under 5 s
+      tests:
+        - "§9.3 the consistency contract &gt; lag from ledger commit to searchable is under 5 s — the executable §5.4 contract"</code></pre>
+      <p>Each entry has an <code>id</code>, a <code>statement</code>, a <code>disposition</code> (<code>owned</code>, <code>shared</code> or <code>excluded</code>) and a list of <code>claims</code>. Each claim names a <code>split</code>, its <code>role</code> in words, and its <code>tests</code>. An entry may also carry a <code>gap:</code> key that declares a known gap; none does today. Four requirements are shared between two splits: N1, N6, N9 and M2.</p>
+
+      <section id="audit-rules">
+        <h3>The rules <code>audit.ts</code> enforces</h3>
+        <p><code>infra/coverage/audit.ts</code> loads the three inputs and calls <code>checkCoverage</code> from <code>packages/observability/src/coverage.ts</code>. Every problem becomes a “gap” of one of these kinds:</p>
+        <table>
+          <thead><tr><th>Check</th><th>Gap kind</th><th>When it is raised</th></tr></thead>
+          <tbody>
+            <tr><td>A1: every id is mapped and claimed</td><td><code>unclaimed</code></td><td>An id from <code>requirements.md</code> is missing from the map, or a non-excluded entry has no claims.</td></tr>
+            <tr><td>A1</td><td><code>unknown_requirement</code></td><td>The map has an id that <code>requirements.md</code> does not.</td></tr>
+            <tr><td>A2: owned vs shared</td><td><code>undeclared_double_claim</code></td><td>An <code>owned</code> entry has more than one claim, or a <code>shared</code> entry has fewer than two.</td></tr>
+            <tr><td>A2</td><td><code>unknown_split</code></td><td>A claim names a split that is not in the known list (<code>01-foundation</code> to <code>16-card-chargebacks</code>, kept in <code>KNOWN_SPLITS</code> in <code>coverage.ts</code>).</td></tr>
+            <tr><td>A2</td><td><code>duplicate_role</code></td><td>Two claims on one requirement state the same role.</td></tr>
+            <tr><td>A3: every claim discharged</td><td><code>no_test</code></td><td>A claim lists no tests.</td></tr>
+            <tr><td>A3</td><td><code>failing_test</code></td><td>None of a claim's tests passed, and at least one of them is in the report.</td></tr>
+            <tr><td>A3</td><td><code>missing_test</code></td><td>None of a claim's test names appears in the report at all. In effect the same as failing.</td></tr>
+            <tr><td>Declared gap</td><td><code>declared_gap</code></td><td>The entry has a <code>gap:</code> key. Logged as a warning; does not fail the build.</td></tr>
+          </tbody>
+        </table>
+        <ul>
+          <li><code>excluded</code> entries (the X ids) need no claims and are not checked by A3.</li>
+          <li>A claim is discharged when <strong>at least one</strong> of its listed tests passed. An extra misspelled name next to a passing one does not fail the audit, so check new names (step 6 below).</li>
+          <li>The audit passes only when every gap is a declared one. It then exits with code 0; otherwise it logs <code>coverage FAILURE: &lt;id&gt;: &lt;kind&gt; — &lt;detail&gt;</code> for each gap, then <code>coverage audit FAILED</code>, and exits with code 1.</li>
+          <li>Each run is stored in the global <code>audit</code> schema (<code>audit.coverage_runs</code>, <code>requirement_coverage</code>, <code>requirement_claims</code>, <code>coverage_discharge</code>) with the <code>GIT_SHA</code> setting (default <code>dev</code>) and SHA-256 hashes of the map and the report. Those tables add three rules of their own: a role is 4 to 120 characters, a split claims a requirement at most once, and roles within one requirement are unique. Breaking one makes the insert fail, and the audit ends with <code>coverage audit crashed</code> instead of a list of gaps.</li>
+          <li>A separate test, <code>packages/observability/test/coverage.int.test.ts</code>, checks the real map against the real <code>requirements.md</code> and drives each rule into failure on a small fixture map, proving the audit can fail.</li>
+        </ul>
+        <p class="src">Source: <code>infra/coverage/audit.ts</code>, <code>packages/observability/src/coverage.ts</code>, <code>infra/migrations/0022_coverage.sql</code>, <code>infra/migrations/0028_coverage_split_shape.sql</code>, <code>packages/observability/test/coverage.int.test.ts</code>, <code>project-manifest.md</code> (§9.3)</p>
+      </section>
+
+      <section id="test-names">
+        <h3>The “suite &gt; name” naming</h3>
+        <p>The map names tests, never files. A name is every enclosing <code>describe</code> title, outermost first, then the test title, joined by <code>␣&gt;␣</code> (space, greater-than sign, space). The file path is not part of it. The map's header explains why: renaming a test must be a deliberate act that forces a map edit.</p>
+        <table>
+          <thead><tr><th>Test code</th><th>Name in the map</th></tr></thead>
+          <tbody>
+            <tr><td><code>describe('§5.1 POST /v1/transfers', …)</code> containing <code>it('resolves by handle, by phone and by QR to the same recipient', …)</code></td><td><code>§5.1 POST /v1/transfers &gt; resolves by handle, by phone and by QR to the same recipient</code></td></tr>
+            <tr><td><code>describe('§9.1 ledger schema', …)</code> containing <code>describe('balanced legs', …)</code> containing <code>it('rejects an unbalanced ref_id at COMMIT and persists zero rows', …)</code></td><td><code>§9.1 ledger schema &gt; balanced legs &gt; rejects an unbalanced ref_id at COMMIT and persists zero rows</code></td></tr>
+          </tbody>
+        </table>
+        <p>Names are compared exactly: case, <code>§</code>, dashes such as <code>—</code>, and typographic quotes such as <code>’</code> all count. The audit rebuilds each name from the report's <code>ancestorTitles</code> and <code>title</code> fields, not from its <code>fullName</code> field, which joins with plain spaces.</p>
+        <p class="src">Source: <code>infra/coverage/requirements.yaml</code> (header), <code>packages/observability/src/coverage.ts</code> (<code>loadTestReport</code>)</p>
+      </section>
+
+      <section id="claim-a-requirement">
+        <h3>Claim a requirement for a new test, step by step</h3>
+        <p>The example adds the worked integration test from <a href="#write-integration-test">above</a> to F6 (“P2P by handle, phone or QR”), which it exercises by handle.</p>
+        <ol class="steps">
+          <li>
+            <h4>Find the requirement</h4>
+            <pre><code>grep -n "\*\*F6\*\*" requirements.md</code></pre>
+            <pre class="output"><code>38:| **F6** | Peer-to-peer transfers between wallet users, by handle, phone number, or QR code. | 02 |</code></pre>
+          </li>
+          <li>
+            <h4>Find its entry in the map</h4>
+            <pre><code>grep -n -A 7 '^- id: F6$' infra/coverage/requirements.yaml</code></pre>
+            <pre class="output"><code>51:- id: F6
+52-  statement: P2P by handle, phone or QR
+53-  disposition: owned
+54-  claims:
+55-    - split: 02-ledger-core
+56-      role: sole
+57-      tests:
+58-        - "§5.1 POST /v1/transfers &gt; resolves by handle, by phone and by QR to the same recipient"</code></pre>
+            <p>F6 is owned by one split, <code>02-ledger-core</code>, so the new name goes under that claim. If a <em>different</em> split needed to claim it, the disposition would have to change to <code>shared</code>, with a second claim that states a different role.</p>
+          </li>
+          <li>
+            <h4>Get the exact test name</h4>
+            <p>Run the file on its own in a terminal. With a single file, Vitest prints every test as <code>describe title &gt; test title</code>, the same form the map uses. Copy the text between the check mark and the duration.</p>
+            <pre><code>npx vitest run --project integration packages/ledger/test/transfer-example.int.test.ts</code></pre>
+            <pre class="output"><code> ✓ |integration| packages/ledger/test/transfer-example.int.test.ts (1 test) …ms
+   ✓ POST /v1/transfers, worked example &gt; moves 25.00 from sender to recipient and records two events …ms</code></pre>
+            <p>Do not copy names from <code>--reporter=verbose</code>: in a terminal it prints them as a tree, and when piped it puts the file path in front of each name.</p>
+          </li>
+          <li>
+            <h4>Add the name to the claim</h4>
+            <p>Edit <code>infra/coverage/requirements.yaml</code> and add the name, in double quotes, to the claim's <code>tests:</code> list:</p>
+            <pre><code>- id: F6
+  statement: P2P by handle, phone or QR
+  disposition: owned
+  claims:
+    - split: 02-ledger-core
+      role: sole
+      tests:
+        - "§5.1 POST /v1/transfers &gt; resolves by handle, by phone and by QR to the same recipient"
+        - "POST /v1/transfers, worked example &gt; moves 25.00 from sender to recipient and records two events"</code></pre>
+          </li>
+          <li>
+            <h4>Run the full gate</h4>
+            <p>The audit needs a report from a full <code>npm test</code>. <code>npm run test:unit</code>, <code>npm run test:int</code> and filtered runs leave an old or partial report behind, and an audit read against it reports names as missing.</p>
+            <pre><code>npm run verify</code></pre>
+            <pre class="output"><code>…
+{"level":30,"time":…,"runId":"…","ok":true,"gaps":0,"requirements":44,"msg":"coverage audit passed"}</code></pre>
+          </li>
+          <li>
+            <h4>Check that your name matched</h4>
+            <p>Because one passing test is enough to discharge a claim, a typo in the new name would not fail the audit. The audit records every listed test's outcome, so ask the database:</p>
+            <pre><code>docker exec -i wallet-postgres-1 psql -U wallet -d wallet &lt;&lt;'SQL'
+SELECT outcome, test_name
+  FROM audit.coverage_discharge
+ WHERE run_id = (SELECT max(id) FROM audit.coverage_runs)
+   AND requirement_id = 'F6';
+SQL</code></pre>
+            <pre class="output"><code> outcome |                                         test_name
+---------+--------------------------------------------------------------------------------------------
+ passed  | §5.1 POST /v1/transfers &gt; resolves by handle, by phone and by QR to the same recipient
+ passed  | POST /v1/transfers, worked example &gt; moves 25.00 from sender to recipient and records two events
+(2 rows)</code></pre>
+            <p>The rows can come back in either order. <code>missing</code> means the name is not in the report: fix the spelling. <code>max(id)</code> is the latest run on this database, which on a shared database may be someone else's.</p>
+          </li>
+          <li>
+            <h4>Keep the map in step</h4>
+            <p>If you later rename or delete the test, change the map in the same commit.</p>
+          </li>
+        </ol>
+        <p>What a failure looks like, for example when every listed test of a claim has been renamed:</p>
+        <pre class="output"><code>{"level":50,"time":…,"runId":"…","msg":"coverage FAILURE: F6: missing_test — 02-ledger-core: §5.1 POST /v1/transfers &gt; resolves by handle, by phone and by QR to the same recipient"}
+{"level":30,"time":…,"runId":"…","ok":false,"gaps":1,"requirements":44,"msg":"coverage audit FAILED"}</code></pre>
+        <p class="src">Source: <code>requirements.md</code>, <code>infra/coverage/requirements.yaml</code>, <code>infra/coverage/audit.ts</code>, <code>packages/observability/src/coverage.ts</code>, <code>infra/migrations/0022_coverage.sql</code></p>
+      </section>
+    </section>
+
+    <section id="ci">
+      <h2>CI</h2>
+      <p>One GitHub Actions workflow, <code>.github/workflows/verify.yml</code>, runs the same gate as your machine. It runs on every push to <code>main</code>, on every pull request, and on demand (<code>workflow_dispatch</code>). The single job, <code>verify</code>, runs on <code>ubuntu-latest</code> with a 30-minute limit and <code>VITEST_MAX_WORKERS: 4</code>, because the runner has 4 vCPUs (4 workers × 5 connections = 20 Postgres connections). It starts the real four containers, because, as the workflow's own comment says, a job without them could only run the unit project “and would report green on ~15% of the tests”.</p>
+      <table>
+        <thead><tr><th>#</th><th>Step</th><th>Why</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td><code>actions/checkout@v4</code></td><td>Get the code.</td></tr>
+          <tr><td>2</td><td><code>actions/setup-node@v4</code> with Node <code>24</code> and the npm cache</td><td>No minor version is pinned. <code>.npmrc</code> sets <code>engine-strict=true</code>, so <code>npm ci</code> fails outright if Node is older than 24.12 (<code>engines.node</code> is <code>&gt;=24.12</code>).</td></tr>
+          <tr><td>3</td><td><code>npm ci</code></td><td>Install the exact versions in <code>package-lock.json</code>.</td></tr>
+          <tr><td>4</td><td><code>sudo sysctl -w vm.max_map_count=262144</code></td><td>OpenSearch wants 262144 memory-map areas; an Ubuntu runner defaults to 65530.</td></tr>
+          <tr><td>5</td><td><code>npm run infra:up</code></td><td>Start the four containers, wait until healthy, create <code>.env</code> from <code>.env.example</code>.</td></tr>
+          <tr><td>6</td><td><code>npm run db:migrate</code></td><td>Apply the migrations.</td></tr>
+          <tr><td>7</td><td><code>npm run infra:bootstrap</code></td><td>Create the LocalStack resources, strictly before the tests.</td></tr>
+          <tr><td>8</td><td><code>npm run verify</code></td><td>The same five-stage gate as locally.</td></tr>
+          <tr><td>9</td><td>On failure: <code>docker compose -f infra/compose.yaml logs --tail=100</code></td><td>A container that died during the run (OpenSearch running out of memory is the known case) otherwise shows up only as a connection error in some suite.</td></tr>
+          <tr><td>10</td><td>On failure: upload <code>.vitest-report.json</code> as the artifact <code>vitest-report</code></td><td>Per-test timings and full failure messages, to tell a real regression from a known flaky test without re-running.</td></tr>
+        </tbody>
+      </table>
+      <p>How CI mirrors your machine:</p>
+      <table>
+        <thead><tr><th></th><th>Your machine</th><th>CI</th></tr></thead>
+        <tbody>
+          <tr><td>Install</td><td><code>npm install</code></td><td><code>npm ci</code></td></tr>
+          <tr><td>Stack</td><td><code>infra:up</code>, <code>db:migrate</code>, <code>infra:bootstrap</code></td><td>The same three commands</td></tr>
+          <tr><td>Gate</td><td><code>npm run verify</code></td><td><code>npm run verify</code></td></tr>
+          <tr><td>Workers</td><td>8 unless you set <code>VITEST_MAX_WORKERS</code></td><td>4</td></tr>
+          <tr><td>Database</td><td>Long-lived and possibly shared with other checkouts</td><td>Fresh containers every run: no other runs, no leftover schemas</td></tr>
+        </tbody>
+      </table>
+      <div class="tip"><strong>Tip</strong><p>If CI fails and your machine passes, download the <code>vitest-report</code> artifact from the failed run and read the failing tests' messages before re-running anything.</p></div>
+      <p class="src">Source: <code>.github/workflows/verify.yml</code>, <code>.npmrc</code>, <code>package.json</code></p>
+    </section>
+
+    <section id="troubleshooting">
+      <h2>Troubleshooting</h2>
+      <p>These come from real failures recorded in the repository. The Postgres container is <code>wallet-postgres-1</code>: Compose project <code>wallet</code>, service <code>postgres</code>.</p>
+
+      <section id="ts-env-missing">
+        <h3>“integration tests need …/.env — run `npm run infra:up` first”</h3>
+        <p><strong>Cause:</strong> there is no <code>.env</code> at the repository root, so <code>test/setup.ts</code> stops the run. <strong>Fix:</strong> <code>npm run infra:up</code> copies <code>.env.example</code> to <code>.env</code> when it is missing (it never edits an existing one), then starts the stack.</p>
+        <pre><code>npm run infra:up</code></pre>
+        <p class="src">Source: <code>test/setup.ts</code>, <code>package.json</code></p>
+      </section>
+
+      <section id="ts-timeouts-deadlocks">
+        <h3>Statement timeouts (57014) and deadlocks when runs share one Postgres</h3>
+        <p><strong>Symptoms:</strong> unrelated suites fail with SQLSTATE <code>57014</code> (“canceling statement due to statement timeout”), a deadlock (<code>40P01</code>) or a test timeout. In one recorded run on the shared database, with <code>VITEST_MAX_WORKERS=4</code>, 9 tests failed with 11 statement timeouts, a deadlock and a test timeout, all in suites the change under test did not touch.</p>
+        <p><strong>Cause:</strong> every connection in <code>@app/db</code>'s pool has a statement timeout of <code>DB_STATEMENT_TIMEOUT_MS</code>, 5,000 ms by default. That includes the <code>TRUNCATE</code> that <code>useTestSchema</code> runs after each test. When several runs share one Postgres, statements queue behind each other and are cancelled. <code>withTransaction</code> retries serialization failures and deadlocks up to <code>DB_TX_MAX_RETRIES</code> times (default 5), then gives up.</p>
+        <ol class="steps">
+          <li>
+            <h4>Make sure yours is the only run</h4>
+            <p>Count the test schemas that exist right now. During a run there is one per running file; with no run in progress there should be none.</p>
+            <pre><code>docker exec -i wallet-postgres-1 psql -U wallet -d wallet &lt;&lt;'SQL'
+SELECT count(*) FROM pg_namespace WHERE nspname ~ '^test_[0-9a-f]{8}$';
+SQL</code></pre>
+            <pre class="output"><code> count
+-------
+     0
+(1 row)</code></pre>
+            <p>A non-zero count with no run of yours in progress means another run is active, or schemas were left behind by a killed run (see <a href="#ts-orphan-schemas">Orphaned schemas</a>).</p>
+          </li>
+          <li>
+            <h4>Re-run the failing file on its own</h4>
+            <pre><code>npx vitest run --project integration &lt;path of the failing file&gt;</code></pre>
+            <p>If it passes alone, the failure came from load, not from the code.</p>
+          </li>
+          <li>
+            <h4>Use fewer workers for the full run</h4>
+            <pre><code>VITEST_MAX_WORKERS=4 npm run verify</code></pre>
+          </li>
+        </ol>
+        <p class="src">Source: <code>packages/config/src/env.ts</code>, <code>packages/db/src/pool.ts</code>, <code>packages/db/src/with-transaction.ts</code>, <code>packages/test-support/src/use-test-schema.ts</code>, <code>16-card-chargebacks/reviews/dod-audit.md</code></p>
+      </section>
+
+      <section id="ts-checkpoint">
+        <h3>Commits stall during a full run (checkpoint fsync)</h3>
+        <p><strong>What was observed</strong> on Docker Desktop for Mac: a full run creates a few hundred thousand relation files, because each test's <code>TRUNCATE</code> of about 100 tables gives every one of them new files on disk. When Postgres runs a <em>checkpoint</em> (its periodic flush of changed data to disk), it must <code>fsync</code> all of those files, and commits can stall for seconds behind it. A stalled <code>TRUNCATE</code> then hits the 5 s statement timeout and fails a test that has nothing wrong with it. In one recorded run a checkpoint spent 258 s fsyncing 495,448 files. Compose runs Postgres with <code>fsync=on</code>.</p>
+        <p><strong>What made a noisy run pass:</strong> a manual <code>CHECKPOINT</code> just before the full run, and fewer workers. That run passed 1481 of 1481 tests in 159 files, with the coverage audit green (44 requirements, 0 gaps), in 233 s.</p>
+        <ol class="steps">
+          <li>
+            <h4>Make sure no one else is running tests</h4>
+            <p>See the previous section.</p>
+          </li>
+          <li>
+            <h4>Flush to disk now</h4>
+            <pre><code>docker exec wallet-postgres-1 psql -U wallet -d wallet -c "CHECKPOINT"</code></pre>
+            <pre class="output"><code>CHECKPOINT</code></pre>
+          </li>
+          <li>
+            <h4>Run with three workers</h4>
+            <pre><code>VITEST_MAX_WORKERS=3 npm run verify</code></pre>
+          </li>
+        </ol>
+        <p class="src">Source: <code>16-card-chargebacks/reviews/dod-audit.md</code> (verification record), <code>packages/test-support/src/use-test-schema.ts</code>, <code>infra/compose.yaml</code></p>
+      </section>
+
+      <section id="ts-localstack">
+        <h3>LocalStack resources are missing</h3>
+        <p><strong>Symptoms:</strong> errors that name a table, event bus, queue or bucket that does not exist, for example a DynamoDB <code>ResourceNotFoundException</code>. This happens when bootstrap has not run against the LocalStack data the stack is using now, for example on a new machine or after the Compose volumes were deleted. A missing event bus is worse than an error: LocalStack answers <code>PutEvents</code> against a bus that does not exist with <code>FailedEntryCount: 0</code>, so outbox rows are marked published while nothing is delivered.</p>
+        <p><strong>Fix:</strong> run bootstrap again. It is idempotent: it creates only what is missing.</p>
+        <pre><code>npm run infra:bootstrap</code></pre>
+        <pre class="output"><code>{"level":30,"time":…,"table":"IdempotencyKeys","bus":"wallet-events","msg":"bootstrap complete"}</code></pre>
+        <p>It creates the idempotency DynamoDB table, the event bus, the KMS key and documents bucket for KYC, the settlement-files bucket, and the hot-write FIFO queue pair.</p>
+        <p class="src">Source: <code>infra/bootstrap.ts</code>, <code>BUILD-GUIDE.md</code> (§2, step 4), <code>.env.example</code></p>
+      </section>
+
+      <section id="ts-orphan-schemas">
+        <h3>Orphaned <code>test_xxxxxxxx</code> schemas</h3>
+        <p><strong>Cause:</strong> <code>useTestSchema</code> drops its schema in <code>afterAll</code>, even when <code>beforeAll</code> failed half-way. A run that is <em>killed</em> part-way (<kbd>Ctrl</kbd>+<kbd>C</kbd>, a crashed worker, a timeout that kills the process) never reaches <code>afterAll</code>, so its schema stays behind with all its tables (about 100). A few suites that manage their own schemas can leave others behind the same way; their names start with <code>mig_</code>, <code>migc_</code>, <code>migs_</code> or <code>upg_</code>, or end in <code>_b</code>.</p>
+        <ol class="steps">
+          <li>
+            <h4>Make sure no test run is active</h4>
+            <p>A running suite's schema looks exactly like an orphan. Dropping it breaks that run. On a shared database, ask first.</p>
+          </li>
+          <li>
+            <h4>List the test schemas</h4>
+            <pre><code>docker exec -i wallet-postgres-1 psql -U wallet -d wallet &lt;&lt;'SQL'
+SELECT nspname FROM pg_namespace WHERE nspname ~ '^test_[0-9a-f]{8}$' ORDER BY 1;
+SQL</code></pre>
+            <p>Example output (your names will differ):</p>
+            <pre class="output"><code>    nspname
+---------------
+ test_0a1b2c3d
+ test_9f8e7d6c
+(2 rows)</code></pre>
+          </li>
+          <li>
+            <h4>Drop them, one statement per schema</h4>
+            <p><code>\gexec</code> runs each generated <code>DROP</code> as its own statement, so each schema is dropped in its own transaction.</p>
+            <pre><code>docker exec -i wallet-postgres-1 psql -U wallet -d wallet &lt;&lt;'SQL'
+SELECT format('DROP SCHEMA %I CASCADE', nspname)
+  FROM pg_namespace
+ WHERE nspname ~ '^test_[0-9a-f]{8}$'
+\gexec
+SQL</code></pre>
+            <pre class="output"><code>DROP SCHEMA
+DROP SCHEMA</code></pre>
+            <p>Postgres also prints a notice per schema listing the objects the cascade removed. The global <code>audit</code> schema is not touched.</p>
+          </li>
+          <li>
+            <h4>Check</h4>
+            <p>Run the listing again; it should end with <code>(0 rows)</code>.</p>
+          </li>
+        </ol>
+        <div class="tip"><strong>The other leftover schemas</strong><p>To include the <code>mig_</code>, <code>migc_</code>, <code>migs_</code>, <code>upg_</code> and <code>_b</code> schemas, use this pattern in both statements instead, and read the listing before you drop: <code>'^(test|mig|migc|migs|upg)_[0-9a-f]{8}(_b)?$'</code></p></div>
+        <p class="src">Source: <code>packages/test-support/src/use-test-schema.ts</code>, <code>packages/db/test/migrate.int.test.ts</code>, <code>packages/db/test/migrate-concurrent.int.test.ts</code>, <code>packages/cards/test/upgrade.int.test.ts</code>, <code>packages/cards/test/chargeback-upgrade.int.test.ts</code>, <code>packages/reconciliation/test/card-settlement-upgrade.int.test.ts</code>, <code>packages/observability/test/audit-store.int.test.ts</code></p>
+      </section>
+
+      <section id="ts-timing">
+        <h3>Timing-sensitive tests under heavy load</h3>
+        <p>Some tests measure time or ordering and can fail in a loaded full run while passing alone. Recorded cases:</p>
+        <ul>
+          <li>Two split 12 tests: <code>demotion (§6.5) &gt; demotion while queued drains before going direct</code> in <code>packages/hot-accounts/test/demotion.int.test.ts</code>, and <code>the Redis balance cache (§6.7) &gt; a crash between commit and invalidate is bounded by the TTL</code> in <code>packages/hot-accounts/test/balance-cache.int.test.ts</code>. Each failed once in a full run and then passed 6 out of 6 and 3 out of 3 times alone. They are recorded as timing-sensitive under load.</li>
+          <li>LocalStack reorders FIFO queue messages under parallel load, so a queue-ordering test can fail once and pass alone.</li>
+          <li>The Docker VM's clock can drift ahead of the host. Production code compares the host's time with timestamps the database wrote, so more than about a second of drift breaks time-based tests silently. BUILD-GUIDE §7 has the command that measures the drift.</li>
+        </ul>
+        <p>Before treating a failure as a regression, re-run its file alone:</p>
+        <pre><code>npx vitest run --project integration packages/hot-accounts/test/demotion.int.test.ts</code></pre>
+        <pre class="output"><code> Test Files  1 passed (1)</code></pre>
+        <p>If it passes alone, reduce the load (fewer workers, one run at a time) rather than editing the test.</p>
+        <p class="src">Source: <code>16-card-chargebacks/reviews/dod-audit.md</code>, <code>BUILD-GUIDE.md</code> (§7)</p>
+      </section>
+
+      <section id="ts-other">
+        <h3>Other messages and what they mean</h3>
+        <table>
+          <thead><tr><th>Message or symptom</th><th>Meaning and fix</th></tr></thead>
+          <tbody>
+            <tr><td><code>getConfig() called before initConfig() completed</code></td><td>Something that needs configuration, such as <code>authHeader()</code>, ran at module level. Move it into a hook or a test; <code>useTestSchema</code> and <code>useTestServer</code> initialise configuration in their <code>beforeAll</code>.</td></tr>
+            <tr><td><code>useTestSchema().pool read before beforeAll ran</code> (or <code>.schema</code>, <code>useTestServer().url</code>, <code>useTestDynamoTable().tableName</code>)</td><td>A handle was read at module level. Read it inside a hook or test.</td></tr>
+            <tr><td><code>a pool override is already installed; clear it before installing another</code></td><td><code>useTestSchema()</code> was called inside a <code>describe</code> while a file-level call was active. Use one or the other.</td></tr>
+            <tr><td><code>No test files found, exiting with code 0</code></td><td>The path or <code>--project</code> matched nothing, and the run still “passed”. Check the file name ending and the project.</td></tr>
+            <tr><td>A test cannot find its rows, or a one-row table is empty</td><td>Tables are truncated after every test. Re-create what the test needs in <code>beforeEach</code>, for example <code>ensureChartOfAccounts(db.pool)</code>.</td></tr>
+            <tr><td><code>drainOutbox did not settle within 200 ticks</code></td><td>The outbox never emptied. The helper's own comment names the known case: a failing publisher together with a short <code>OUTBOX_CLAIM_TIMEOUT_MS</code> (some outbox suites set 100 ms) makes every tick re-claim the same rows. Check the publisher the test installed.</td></tr>
+            <tr><td>OpenSearch container exits with code 137</td><td>It was killed for using too much memory. Restart the stack and use fewer workers: <code>docker compose -f infra/compose.yaml up -d --wait</code>, then <code>VITEST_MAX_WORKERS=4 npm run verify</code>.</td></tr>
+            <tr><td>A test that needs the database fails in the unit project</td><td>The file is named <code>.test.ts</code>. Rename it to <code>.int.test.ts</code>.</td></tr>
+          </tbody>
+        </table>
+        <p class="src">Source: <code>packages/config/src/store.ts</code>, <code>packages/test-support/src/</code>, <code>packages/db/src/pool.ts</code>, <code>vitest.config.ts</code>, <code>BUILD-GUIDE.md</code> (§7)</p>
+      </section>
+    </section>
+  </main>
+</div>
+
+<footer class="site">Digital Wallet guide · generated from the code on <code>main</code> · <a href="index.html">Back to the start</a></footer>
+<script src="assets/guide.js"></script>
+</body>
+</html>

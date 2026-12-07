@@ -1,0 +1,1063 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Setup and configuration — Digital Wallet guide</title>
+<link rel="stylesheet" href="assets/guide.css">
+</head>
+<body>
+<header class="site">
+  <a class="brand" href="index.html">Digital Wallet guide</a>
+  <nav>
+    <a href="index.html">Start here</a>
+    <a href="docker.html">Docker</a>
+    <a href="setup.html">Setup &amp; config</a>
+    <a href="api.html">API basics</a>
+    <a href="routes-wallet.html">Wallet routes</a>
+    <a href="routes-operations.html">Cards &amp; ops routes</a>
+    <a href="testing.html">Testing</a>
+    <a href="packages.html">Packages</a>
+    <a href="digital-wallet-overview.pdf">Overview (PDF)</a>
+  </nav>
+</header>
+
+<div class="layout">
+  <aside class="toc">
+    <h2>On this page</h2>
+    <ol>
+      <li><a href="#prerequisites">What you need first</a>
+        <ol>
+          <li><a href="#check-tools">Check your tools</a></li>
+          <li><a href="#node">Install Node 24</a></li>
+          <li><a href="#git">Install git</a></li>
+        </ol>
+      </li>
+      <li><a href="#first-run">First run, step by step</a>
+        <ol>
+          <li><a href="#ci-mapping">The same steps in CI</a></li>
+        </ol>
+      </li>
+      <li><a href="#env">The .env file</a>
+        <ol>
+          <li><a href="#env-example">Variables in .env.example</a></li>
+          <li><a href="#env-more">Other settings and their defaults</a></li>
+        </ol>
+      </li>
+      <li><a href="#config">How configuration is loaded</a>
+        <ol>
+          <li><a href="#env-file">Step 1: Node reads .env</a></li>
+          <li><a href="#init-config">Step 2: initConfig and getConfig</a></li>
+          <li><a href="#validation">Validation and errors</a></li>
+          <li><a href="#lint-fence">The one-file rule</a></li>
+          <li><a href="#endpoint-switch">Local or AWS: one switch</a></li>
+        </ol>
+      </li>
+      <li><a href="#migrations">Database migrations</a>
+        <ol>
+          <li><a href="#migrate-run">What db:migrate does</a></li>
+          <li><a href="#checksums">Never edit an applied migration</a></li>
+          <li><a href="#add-migration">Add a migration</a></li>
+        </ol>
+      </li>
+      <li><a href="#bootstrap">LocalStack bootstrap</a>
+        <ol>
+          <li><a href="#bootstrap-creates">What it creates</a></li>
+          <li><a href="#bootstrap-not">What it does not create</a></li>
+          <li><a href="#bootstrap-rerun">Running it again</a></li>
+        </ol>
+      </li>
+      <li><a href="#services">Running the services</a>
+        <ol>
+          <li><a href="#services-table">The thirteen services</a></li>
+          <li><a href="#event-flow">How events travel</a></li>
+          <li><a href="#port-override">Running two at once</a></li>
+          <li><a href="#api-walkthrough">Walkthrough: start the API</a></li>
+        </ol>
+      </li>
+      <li><a href="#commands">Command reference</a></li>
+      <li><a href="#reset">Reset everything</a></li>
+      <li><a href="#setup-troubleshooting">Troubleshooting setup</a></li>
+    </ol>
+  </aside>
+
+  <main>
+    <h1>Setup and configuration</h1>
+    <p class="lede">Install the tools, run six commands to get a working checkout, and understand
+      what each one does: the settings in <code>.env</code>, how the code loads them, the database
+      migrations, the LocalStack bootstrap and the services you can start.</p>
+
+    <div class="note"><strong>Run commands from the repository root</strong>
+      <p>Every command on this page assumes your terminal is in the repository's root folder, the
+        one that contains <code>package.json</code>. Commands that start with <code>npm run</code>
+        use the scripts defined in that file.</p>
+    </div>
+
+    <section id="prerequisites">
+      <h2>What you need first</h2>
+      <table>
+        <thead><tr><th>Tool</th><th>Version</th><th>Why the project needs it</th><th>Check with</th></tr></thead>
+        <tbody>
+          <tr><td>Node.js</td><td>24.12 or newer</td><td>Runs the TypeScript source directly. Node strips the type annotations as it loads each file, so there is no compile step and no <code>dist/</code> folder.</td><td><code>node --version</code></td></tr>
+          <tr><td>npm</td><td>The one that comes with Node</td><td>Installs the dependencies and runs every script in <code>package.json</code>.</td><td><code>npm --version</code></td></tr>
+          <tr><td>git</td><td>Any recent version</td><td>Gets the code.</td><td><code>git --version</code></td></tr>
+          <tr><td>Docker</td><td>Docker Desktop (or Colima) with about 4 GB of memory for its VM</td><td>Runs Postgres, LocalStack, Redis and OpenSearch.</td><td><code>docker version</code>; see <a href="docker.html">Docker, step by step</a></td></tr>
+        </tbody>
+      </table>
+      <p class="src">Source: <code>package.json</code> (<code>engines</code>), <code>.npmrc</code>, <code>BUILD-GUIDE.md</code> (section 1), <code>README.md</code></p>
+
+      <section id="check-tools">
+        <h3>Check your tools</h3>
+        <pre><code>node --version
+npm --version
+git --version</code></pre>
+        <p>Example output from a working Mac (your numbers can be higher):</p>
+        <pre class="output"><code>v24.16.0
+11.13.0
+git version 2.…</code></pre>
+        <p>The Node version must be <strong>v24.12.0 or higher</strong>. The repository enforces
+          this: <code>package.json</code> declares <code>"engines": { "node": "&gt;=24.12" }</code>
+          and <code>.npmrc</code> sets <code>engine-strict=true</code>, so npm refuses to install on
+          an older Node instead of letting it fail later with a confusing type-stripping error. The
+          refusal looks like this:</p>
+        <pre class="output"><code>npm error code EBADENGINE
+npm error engine Unsupported engine
+npm error engine Not compatible with your version of node/npm: …
+npm error notsup Required: {"node":"&gt;=24.12"}
+npm error notsup Actual:   {"node":"v…","npm":"…"}</code></pre>
+        <p>If you see it, install Node 24 as described next, then run the install again.</p>
+        <p class="src">Source: <code>package.json</code>, <code>.npmrc</code>, <code>.github/workflows/verify.yml</code> (setup-node comment)</p>
+      </section>
+
+      <section id="node">
+        <h3>Install Node 24</h3>
+        <p>Pick one option. If you already use another version manager (fnm, Volta, asdf), use it
+          to install Node 24 instead; the project does not care how Node was installed. The
+          repository has no <code>.nvmrc</code> file, so version managers will not switch versions
+          automatically.</p>
+
+        <h4>Option A: nvm (lets you keep several Node versions)</h4>
+        <ol class="steps">
+          <li>
+            <h4>Install nvm</h4>
+            <pre><code>curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.41.0/install.sh | bash</code></pre>
+            <p>The version number in this URL changes over time; the
+              <a href="https://github.com/nvm-sh/nvm#installing-and-updating">nvm README</a> shows
+              the current one. nvm's own instructions do not support installing it with
+              Homebrew.</p>
+          </li>
+          <li>
+            <h4>Open a new terminal window, then check</h4>
+            <pre><code>command -v nvm</code></pre>
+            <p>Success prints <code>nvm</code>. If it prints nothing, your shell had no profile
+              file for the installer to update. Create one and run the installer again:</p>
+            <pre><code>touch ~/.zshrc</code></pre>
+          </li>
+          <li>
+            <h4>Install Node 24 and make it the default</h4>
+            <pre><code>nvm install 24
+nvm alias default 24
+node --version</code></pre>
+            <p><code>nvm install 24</code> installs the newest 24.x release. The last command must
+              print <code>v24.12.0</code> or higher.</p>
+          </li>
+        </ol>
+
+        <h4>Option B: Homebrew</h4>
+        <pre><code>brew install node@24</code></pre>
+        <p>Versioned Homebrew formulas such as <code>node@24</code> are "keg-only": Homebrew installs
+          them but does not put them on your <code>PATH</code> (the list of folders the shell
+          searches for commands). Homebrew prints the line to add when the install finishes. For
+          the default zsh shell it is, on Apple silicon:</p>
+        <pre><code>echo 'export PATH="/opt/homebrew/opt/node@24/bin:$PATH"' &gt;&gt; ~/.zshrc
+source ~/.zshrc</code></pre>
+        <p>On an Intel Mac:</p>
+        <pre><code>echo 'export PATH="/usr/local/opt/node@24/bin:$PATH"' &gt;&gt; ~/.zshrc
+source ~/.zshrc</code></pre>
+        <p>Then check that <code>node --version</code> prints <code>v24.12.0</code> or higher. npm is
+          included in both options.</p>
+      </section>
+
+      <section id="git">
+        <h3>Install git</h3>
+        <p>Run <code>git --version</code>. On a new Mac, macOS offers to install the "command line
+          developer tools" the first time you run it; accept, and git is installed with them. You
+          can also start that install directly:</p>
+        <pre><code>xcode-select --install</code></pre>
+      </section>
+    </section>
+
+    <section id="first-run">
+      <h2>First run, step by step</h2>
+      <p>These six steps take a fresh Mac to a fully checked checkout. They follow BUILD-GUIDE
+        section 2 and the CI workflow. Run them in order: each one needs the previous one.</p>
+      <ol class="steps">
+        <li>
+          <h4>Get the code</h4>
+          <pre><code>git clone &lt;repository-url&gt; digital-wallet-system-design
+cd digital-wallet-system-design</code></pre>
+          <p>Replace <code>&lt;repository-url&gt;</code> with the repository's clone URL (on GitHub:
+            the green <strong>Code</strong> button). Every later command runs from this folder.</p>
+        </li>
+        <li>
+          <h4>Install the dependencies</h4>
+          <pre><code>npm install</code></pre>
+          <p>npm reads <code>package.json</code> and <code>package-lock.json</code>, downloads the
+            dependencies into <code>node_modules</code>, and links the repository's own 24 packages
+            and 13 services into <code>node_modules/@app</code>, so code can import, for example,
+            <code>@app/core</code>. Success: npm ends with a summary of what it added and audited,
+            and no line starts with <code>npm error</code>.</p>
+          <div class="tip"><strong>When to use <code>npm ci</code> instead</strong>
+            <p><code>npm ci</code> deletes <code>node_modules</code> and installs exactly the
+              versions recorded in <code>package-lock.json</code>, without changing that file. CI
+              uses it. Use it too for a clean reinstall and in every new git worktree. Never share
+              one <code>node_modules</code> between checkouts with a symlink: the links in
+              <code>node_modules/@app</code> are relative (for example
+              <code>core -&gt; ../../packages/core</code>), so a shared folder would load the other
+              checkout's code.</p>
+          </div>
+        </li>
+        <li>
+          <h4>Start the Docker stack</h4>
+          <pre><code>npm run infra:up</code></pre>
+          <p>The first time, this copies <code>.env.example</code> to <code>.env</code>. It then
+            starts the four containers and waits until all of them report healthy. Docker must be
+            running. Success: four containers end as <strong>Healthy</strong> and the command exits
+            without an error. <a href="docker.html#up">Bring the stack up</a> explains every part
+            and the expected output.</p>
+        </li>
+        <li>
+          <h4>Create the database schema</h4>
+          <pre><code>npm run db:migrate</code></pre>
+          <p>Applies the 34 SQL files in <code>infra/migrations/</code> in order. Expected output
+            on the first run (the list is shortened here; each line of output is a JSON log
+            entry):</p>
+          <pre class="output"><code>&gt; db:migrate
+&gt; node --env-file=.env infra/migrate.ts
+
+{"level":30,"time":…,"applied":["0001_outbox_events","0002_users","0003_roles_grants",…,"0034_card_chargebacks_validate"],"skipped":[],"msg":"migrations complete"}</code></pre>
+          <p><code>"level":30</code> means info. Run it again and nothing is applied:
+            <code>"applied":[]</code>, with all 34 versions under <code>"skipped"</code>. To count
+            what is applied:</p>
+          <pre><code>docker exec wallet-postgres-1 psql -U wallet -d wallet -c "SELECT count(*) FROM schema_migrations"</code></pre>
+          <pre class="output"><code> count
+-------
+    34
+(1 row)</code></pre>
+        </li>
+        <li>
+          <h4>Create the LocalStack resources</h4>
+          <pre><code>npm run infra:bootstrap</code></pre>
+          <p>Creates the DynamoDB table, the EventBridge bus and a few other resources inside
+            LocalStack (<a href="#bootstrap">full list</a>). Expected output on a fresh stack (the
+            alias value is left out here):</p>
+          <pre class="output"><code>&gt; infra:bootstrap
+&gt; node --env-file=.env infra/bootstrap.ts
+
+{"level":30,"time":…,"alias":"…","msg":"kyc kms key created"}
+{"level":30,"time":…,"bucket":"wallet-kyc-documents","msg":"kyc docs bucket created"}
+{"level":30,"time":…,"queue":"wallet-hot-writes.fifo","msg":"hot-write FIFO queues ensured"}
+{"level":30,"time":…,"table":"IdempotencyKeys","bus":"wallet-events","msg":"bootstrap complete"}</code></pre>
+          <p>Success is the <code>bootstrap complete</code> line. It must run after
+            <code>infra:up</code> and before any test or service: LocalStack accepts events sent to a
+            bus that does not exist and reports no failure, so anything that publishes before the bus
+            exists loses its events silently. LocalStack keeps these resources in memory, so run
+            this step again after every LocalStack restart.</p>
+        </li>
+        <li>
+          <h4>Run the full check</h4>
+          <pre><code>npm run verify</code></pre>
+          <p>Runs five scripts in a chain and stops at the first failure: <code>typecheck</code>
+            (TypeScript), <code>lint</code> (ESLint), <code>smoke</code> (imports
+            <code>@app/core</code>), <code>test</code> (the whole Vitest suite against the live
+            stack) and <code>coverage:audit</code> (every requirement maps to a passing test). It
+            takes a few minutes; the CI workflow notes about 3 minutes for a full local pass. The
+            end of a successful run:</p>
+          <pre class="output"><code> Test Files  159 passed (159)
+      Tests  1481 passed (1481)
+…
+{"level":30,"time":…,"runId":"…","ok":true,"gaps":0,"requirements":44,"msg":"coverage audit passed"}</code></pre>
+          <p>Then confirm the exit status; <code>0</code> means every step passed:</p>
+          <pre><code>echo $?</code></pre>
+          <p>On a Mac with little memory, run it with fewer parallel test workers (the default is
+            8): <code>VITEST_MAX_WORKERS=4 npm run verify</code>. <a href="testing.html">Testing</a>
+            covers the test suite in detail.</p>
+        </li>
+      </ol>
+      <p class="src">Source: <code>BUILD-GUIDE.md</code> (section 2), <code>package.json</code>, <code>infra/migrate.ts</code>, <code>infra/bootstrap.ts</code>, <code>infra/coverage/audit.ts</code>, <code>vitest.config.ts</code></p>
+
+      <section id="ci-mapping">
+        <h3>The same steps in CI</h3>
+        <p>The GitHub Actions workflow runs the same sequence on every push to <code>main</code>
+          and every pull request:</p>
+        <table>
+          <thead><tr><th>CI step</th><th>Local equivalent</th></tr></thead>
+          <tbody>
+            <tr><td><code>actions/setup-node</code> with Node 24 and npm caching</td><td><a href="#node">Install Node 24</a></td></tr>
+            <tr><td><code>npm ci</code></td><td>Step 2</td></tr>
+            <tr><td><code>sudo sysctl -w vm.max_map_count=262144</code> (for OpenSearch)</td><td>Not needed: Docker Desktop and Colima already set it</td></tr>
+            <tr><td><code>npm run infra:up</code></td><td>Step 3</td></tr>
+            <tr><td><code>npm run db:migrate</code></td><td>Step 4</td></tr>
+            <tr><td><code>npm run infra:bootstrap</code></td><td>Step 5</td></tr>
+            <tr><td><code>npm run verify</code>, with <code>VITEST_MAX_WORKERS: 4</code></td><td>Step 6</td></tr>
+            <tr><td>On failure: <code>docker compose -f infra/compose.yaml logs --tail=100</code> and the <code>.vitest-report.json</code> report as an artifact</td><td>The same commands, see <a href="docker.html#logs">Logs</a></td></tr>
+          </tbody>
+        </table>
+        <p class="src">Source: <code>.github/workflows/verify.yml</code></p>
+      </section>
+    </section>
+
+    <section id="env">
+      <h2>The .env file</h2>
+      <p><code>.env</code> is a plain text file of <code>NAME=value</code> lines in the repository
+        root. It holds the connection details and secrets for your machine. It is listed in
+        <code>.gitignore</code>, so git never commits it. The committed template is
+        <code>.env.example</code>; <code>npm run infra:up</code> copies it to <code>.env</code> the
+        first time, and never overwrites an existing <code>.env</code>. The template's values work
+        with the Docker stack unchanged.</p>
+      <div class="warn"><strong>Development values only</strong>
+        <p>The secrets in <code>.env.example</code> are public, because the file is committed. They
+          are fine on your own machine. Anywhere shared or deployed, replace every one of them, and
+          the database password too.</p>
+      </div>
+
+      <section id="env-example">
+        <h3>Variables in .env.example</h3>
+        <p>All sixteen, in file order. "Required" means the process refuses to start without it;
+          every other variable has a default in the code, shown in the next section.</p>
+        <table>
+          <thead><tr><th>Variable</th><th>Value in .env.example</th><th>Required?</th><th>What it controls</th><th>Read by</th></tr></thead>
+          <tbody>
+            <tr><td><code>DATABASE_URL</code></td><td><code>postgres://wallet:&lt;password&gt;@127.0.0.1:55433/wallet</code> (password left out: a dev-only value from .env.example; replace it anywhere shared)</td><td>Required</td><td>The Postgres connection: user <code>wallet</code>, the container's port 55433 on your Mac, database <code>wallet</code>.</td><td>Every service, the migration runner and the tests (<code>packages/db</code>)</td></tr>
+            <tr><td><code>AWS_REGION</code></td><td><code>us-east-1</code></td><td>Optional (default <code>us-east-1</code>)</td><td>The AWS region every AWS client uses.</td><td>Every AWS client (<code>packages/config</code>)</td></tr>
+            <tr><td><code>AWS_ENDPOINT_URL</code></td><td><code>http://127.0.0.1:54567</code></td><td>Optional; set locally, unset in AWS</td><td>The local-or-cloud switch. Set: every AWS client talks to LocalStack. Unset or empty: real AWS. See <a href="#endpoint-switch">Local or AWS</a>.</td><td>Every AWS client (<code>packages/config</code>)</td></tr>
+            <tr><td><code>IDEMPOTENCY_TABLE</code></td><td><code>IdempotencyKeys</code></td><td>Optional (same default)</td><td>The DynamoDB table that stores idempotency keys, so a retried request is not applied twice.</td><td>idempotency, the bootstrap, <code>/readyz</code>, test-support</td></tr>
+            <tr><td><code>EVENT_BUS_NAME</code></td><td><code>wallet-events</code></td><td>Optional (same default)</td><td>The EventBridge bus the outbox publishes to, and that consumers attach their rules to.</td><td>outbox, risk, history, support-ops, observability, the bootstrap</td></tr>
+            <tr><td><code>AUTH_JWT_SECRET</code></td><td>Dev-only value from .env.example; replace it anywhere shared</td><td>Required; at least 32 characters</td><td>The shared secret for JSON Web Tokens (JWTs), the bearer tokens on API requests.</td><td>auth</td></tr>
+            <tr><td><code>AUTH_ISSUER</code></td><td><code>wallet-local</code></td><td>Optional (same default)</td><td>The issuer name. A token whose <code>iss</code> claim differs is rejected.</td><td>auth</td></tr>
+            <tr><td><code>LOG_LEVEL</code></td><td><code>info</code></td><td>Optional (default <code>info</code>)</td><td>Accepts <code>debug</code>, <code>info</code>, <code>warn</code> or <code>error</code> and is validated, but the logger does not apply it today: logs are written at info level and above whatever you set.</td><td>Nothing yet</td></tr>
+            <tr><td><code>PORT</code></td><td><code>3000</code></td><td>Optional (default 3000; 1 to 65535)</td><td>The HTTP port of whichever HTTP service you start. All seven HTTP services read the same variable; see <a href="#port-override">Running two at once</a>.</td><td>api, ledger, ops, funding-sources, read-api, reconciliation, support</td></tr>
+            <tr><td><code>REDIS_URL</code></td><td><code>redis://127.0.0.1:56380</code></td><td>Optional (same default)</td><td>The Redis connection.</td><td>hot-accounts, risk, history, kyc, ledger, observability</td></tr>
+            <tr><td><code>OPENSEARCH_URL</code></td><td><code>http://127.0.0.1:59201</code></td><td>Optional (same default)</td><td>The OpenSearch connection.</td><td>history, observability (<code>/readyz</code>)</td></tr>
+            <tr><td><code>QR_SIGNING_SECRET</code></td><td>Dev-only value from .env.example; replace it anywhere shared</td><td>Required; at least 32 characters</td><td>Signs the QR payloads for wallet-to-wallet payments (split 02), so a QR code cannot be forged.</td><td>ledger, merchant-payments</td></tr>
+            <tr><td><code>KYC_FINGERPRINT_KEY</code></td><td>Dev-only value from .env.example; replace it anywhere shared</td><td>Required; at least 32 characters</td><td>The HMAC key for deterministic identity fingerprints in KYC (split 03). It must stay stable, or existing fingerprints stop matching.</td><td>kyc</td></tr>
+            <tr><td><code>KYC_DOCS_BUCKET</code></td><td><code>wallet-kyc-documents</code></td><td>Optional (same default)</td><td>The S3 bucket for identity documents. Created by the bootstrap.</td><td>kyc</td></tr>
+            <tr><td><code>RAIL_WEBHOOK_SECRET</code></td><td>Dev-only value from .env.example; replace it anywhere shared</td><td>Required; at least 32 characters</td><td>Signs and checks webhooks from the bank rail (ACH settlements and returns, split 04).</td><td>money-movement (checks incoming webhooks), the rail simulator in rails (signs them)</td></tr>
+            <tr><td><code>CARD_ISSUING_WEBHOOK_SECRET</code></td><td>Dev-only value from .env.example; replace it anywhere shared</td><td>Required; at least 32 characters</td><td>The card processor's own webhook secret (split 14). Kept separate from the rail secret so one leaked secret cannot forge the other's messages.</td><td>cards, reconciliation (checks the issuer's signed reports)</td></tr>
+          </tbody>
+        </table>
+        <p>To find variables that are in one file but not the other (it prints names only, never
+          values; lines starting with <code>&lt;</code> are missing from your <code>.env</code>):</p>
+        <pre><code>diff &lt;(grep -oE '^[A-Z_]+' .env.example | sort) &lt;(grep -oE '^[A-Z_]+' .env | sort)</code></pre>
+        <p class="src">Source: <code>.env.example</code>, <code>.gitignore</code>, <code>packages/config/src/env.ts</code>, <code>packages/core/src/logger.ts</code>, <code>packages/auth/src/jwt.ts</code></p>
+      </section>
+
+      <section id="env-more">
+        <h3>Other settings and their defaults</h3>
+        <p><code>packages/config/src/env.ts</code> reads 77 variables in all: the 16 above and the 61
+          below. None of these 61 is in <code>.env.example</code>, so the defaults below apply unless you add a line to
+          <code>.env</code> or set the variable in your shell. Whole numbers must be plain digits
+          within the range shown; "≥ 1" means 1 or more, with no practical upper limit.</p>
+
+        <h4>Database pool and transactions</h4>
+        <p>Read by <code>packages/db</code>, so by every service.</p>
+        <table>
+          <thead><tr><th>Variable</th><th>Default</th><th>Allowed</th><th>What it controls</th></tr></thead>
+          <tbody>
+            <tr><td><code>DB_POOL_MAX</code></td><td>20</td><td>≥ 1</td><td>Connections each process may open. The tests set 5 per worker.</td></tr>
+            <tr><td><code>DB_STATEMENT_TIMEOUT_MS</code></td><td>5000</td><td>≥ 0</td><td>Longest a single SQL statement may run.</td></tr>
+            <tr><td><code>DB_IDLE_IN_TX_TIMEOUT_MS</code></td><td>10000</td><td>≥ 0</td><td>Longest a transaction may sit idle while open.</td></tr>
+            <tr><td><code>DB_TX_MAX_RETRIES</code></td><td>5</td><td>≥ 1</td><td>Attempts for a transaction that Postgres aborts with a serialization failure (code 40001) or a deadlock (40P01). 0 is refused: the transaction would never run.</td></tr>
+            <tr><td><code>DB_TX_RETRY_BASE_MS</code></td><td>20</td><td>≥ 0</td><td rowspan="2">Wait between attempts: a random time up to min(base × 2<sup>attempt − 1</sup>, cap).</td></tr>
+            <tr><td><code>DB_TX_RETRY_CAP_MS</code></td><td>500</td><td>≥ 0</td></tr>
+          </tbody>
+        </table>
+
+        <h4>Outbox</h4>
+        <p>Read by <code>packages/outbox</code>, which the outbox-publisher service runs.</p>
+        <table>
+          <thead><tr><th>Variable</th><th>Default</th><th>Allowed</th><th>What it controls</th></tr></thead>
+          <tbody>
+            <tr><td><code>OUTBOX_POLL_INTERVAL_MS</code></td><td>200</td><td>≥ 0</td><td>How often the publisher looks for new outbox rows.</td></tr>
+            <tr><td><code>OUTBOX_BATCH_SIZE</code></td><td>100</td><td>≥ 1</td><td>Rows claimed per round.</td></tr>
+            <tr><td><code>OUTBOX_CLAIM_TIMEOUT_MS</code></td><td>30000</td><td>≥ 1</td><td>After this long, rows another publisher claimed but did not finish can be claimed again.</td></tr>
+            <tr><td><code>OUTBOX_MAX_ATTEMPTS</code></td><td>10</td><td>≥ 1</td><td>Publish attempts per row; a row that reaches it is never published.</td></tr>
+            <tr><td><code>OUTBOX_RETENTION_DAYS</code></td><td>7</td><td>≥ 1</td><td>Days published rows are kept.</td></tr>
+          </tbody>
+        </table>
+
+        <h4>HTTP and process</h4>
+        <table>
+          <thead><tr><th>Variable</th><th>Default</th><th>Allowed</th><th>What it controls</th></tr></thead>
+          <tbody>
+            <tr><td><code>HTTP_BODY_LIMIT_BYTES</code></td><td>1048576 (1 MiB)</td><td>≥ 1</td><td>Largest request body the HTTP services accept.</td></tr>
+            <tr><td><code>SERVICE_NAME</code></td><td>The entry file's name without its extension</td><td>Any non-empty text</td><td>The service name on trace spans. Every service starts from a file called <code>main.ts</code>, so the default is <code>main</code> for all of them; set it per service if you need to tell them apart.</td></tr>
+            <tr><td><code>GIT_SHA</code></td><td><code>dev</code></td><td>Any non-empty text</td><td>The version shown by <code>/livez</code> and recorded with coverage runs.</td></tr>
+          </tbody>
+        </table>
+
+        <h4>Read side: history, notifications and statements (split 09)</h4>
+        <table>
+          <thead><tr><th>Variable</th><th>Default</th><th>Allowed</th><th>What it controls</th></tr></thead>
+          <tbody>
+            <tr><td><code>OPENSEARCH_SHARDS</code></td><td>1</td><td>≥ 1</td><td>Shards per history index.</td></tr>
+            <tr><td><code>OPENSEARCH_REPLICAS</code></td><td>0</td><td>≥ 0</td><td>Replica copies per history index (0 suits a single node).</td></tr>
+            <tr><td><code>STATEMENTS_BUCKET</code></td><td><code>wallet-statements</code></td><td>Any non-empty text</td><td>The S3 bucket for generated statements.</td></tr>
+            <tr><td><code>READ_SIDE_QUEUE_SUFFIX</code></td><td>Empty</td><td>Any text, taken as-is</td><td>Appended to the consumers' queue names. The tests set it so parallel workers get their own queues; leave it unset.</td></tr>
+          </tbody>
+        </table>
+
+        <h4>Payment rails (split 04)</h4>
+        <table>
+          <thead><tr><th>Variable</th><th>Default</th><th>Allowed</th><th>What it controls</th></tr></thead>
+          <tbody>
+            <tr><td><code>BANK_RAIL</code></td><td><code>log</code></td><td><code>log</code>, <code>simulated</code></td><td rowspan="2">Which bank (ACH) and card rail implementation to use. Both are local stand-ins: <code>log</code> answers with default outcomes and logs each call; <code>simulated</code> can be driven to produce chosen outcomes. With either set to <code>simulated</code>, funding-sources runs the simulator pump.</td></tr>
+            <tr><td><code>CARD_RAIL</code></td><td><code>log</code></td><td><code>log</code>, <code>simulated</code></td></tr>
+            <tr><td><code>CLOCK</code></td><td><code>system</code></td><td><code>system</code>, <code>test</code></td><td>The clock the rail simulators use; <code>test</code> is a controllable clock.</td></tr>
+            <tr><td><code>RAIL_WEBHOOK_BASE_URL</code></td><td>Unset</td><td>A URL; empty means unset</td><td>Where the simulator sends its signed webhooks. Unset: no webhooks are delivered.</td></tr>
+            <tr><td><code>SETTLEMENT_BUCKET</code></td><td><code>wallet-settlement-files</code></td><td>Any non-empty text</td><td>The S3 bucket for settlement files. Created by the bootstrap.</td></tr>
+            <tr><td><code>ODFI_ROUTING</code></td><td><code>021000021</code></td><td rowspan="4">Any non-empty text</td><td rowspan="4">The originating bank's routing number and name, and the company's ID and name, written into the headers of generated ACH (NACHA) files. The defaults are placeholders.</td></tr>
+            <tr><td><code>ODFI_NAME</code></td><td><code>EXAMPLE ODFI BANK</code></td></tr>
+            <tr><td><code>COMPANY_ID</code></td><td><code>1234567890</code></td></tr>
+            <tr><td><code>COMPANY_NAME</code></td><td><code>WALLET</code></td></tr>
+          </tbody>
+        </table>
+
+        <h4>Cards (splits 14 and 16)</h4>
+        <table>
+          <thead><tr><th>Variable</th><th>Default</th><th>Allowed</th><th>What it controls</th></tr></thead>
+          <tbody>
+            <tr><td><code>CARD_ISSUING_PROCESSOR</code></td><td><code>log</code></td><td><code>log</code>, <code>simulated</code></td><td>Which card-processor stand-in to use.</td></tr>
+            <tr><td><code>CARD_CHARGEBACK_FILING_DAYS</code></td><td>120</td><td>≥ 1</td><td>Days after a capture that the card network still accepts a chargeback.</td></tr>
+            <tr><td><code>CARD_REPRESENTMENT_WINDOW_DAYS</code></td><td>30</td><td>≥ 1</td><td>The merchant's window to contest a chargeback, when the processor names none.</td></tr>
+          </tbody>
+        </table>
+
+        <h4>KYC (split 03)</h4>
+        <table>
+          <thead><tr><th>Variable</th><th>Default</th><th>Allowed</th><th>What it controls</th></tr></thead>
+          <tbody>
+            <tr><td><code>KYC_PROVIDER</code></td><td><code>log</code></td><td><code>log</code>, <code>simulated</code>, <code>vendor</code></td><td rowspan="2">The identity-verification provider and the sanctions screener. <code>vendor</code> passes validation, but no vendor is implemented: the API refuses to start with "kyc.provider=vendor is reserved: no vendor implementation exists yet" (or the same for <code>kyc.screener</code>).</td></tr>
+            <tr><td><code>KYC_SCREENER</code></td><td><code>log</code></td><td><code>log</code>, <code>simulated</code>, <code>vendor</code></td></tr>
+            <tr><td><code>KYC_KMS_KEY_ALIAS</code></td><td>Set in <code>packages/config/src/env.ts</code></td><td>Any non-empty text</td><td>The KMS key alias that encrypts identity documents. The bootstrap creates the key and this alias.</td></tr>
+          </tbody>
+        </table>
+
+        <h4>Support and disputes (split 10)</h4>
+        <table>
+          <thead><tr><th>Variable</th><th>Default</th><th>Allowed</th><th>What it controls</th></tr></thead>
+          <tbody>
+            <tr><td><code>SUPPORT_FOUR_EYES_THRESHOLD_CENTS</code></td><td>50000 (in cents, like every <code>_CENTS</code> setting)</td><td>≥ 1</td><td>Reversals and card chargebacks of this amount or more need a second person's approval.</td></tr>
+            <tr><td><code>SUPPORT_CHARGEBACK_DEFAULT_RESPONSE_DAYS</code></td><td>20</td><td>≥ 1</td><td>The response deadline set on a chargeback dispute when none is given.</td></tr>
+            <tr><td><code>SUPPORT_DISPUTE_FILING_WINDOW_DAYS</code></td><td>60</td><td>≥ 1, and not more than <code>CARD_CHARGEBACK_FILING_DAYS</code></td><td>Days a customer has to open a dispute.</td></tr>
+            <tr><td><code>SUPPORT_EVIDENCE_BUCKET</code></td><td><code>wallet-dispute-evidence</code></td><td>Any non-empty text</td><td>The S3 bucket for dispute evidence uploads. Nothing in the repository creates it.</td></tr>
+            <tr><td><code>SUPPORT_AUDIT_EXPORT_BUCKET</code></td><td><code>wallet-support-audit-export</code></td><td>Any non-empty text</td><td>The Object-Locked S3 bucket for audit exports. Created by the support and ops services at startup.</td></tr>
+          </tbody>
+        </table>
+
+        <h4>Reconciliation (splits 11 and 15)</h4>
+        <table>
+          <thead><tr><th>Variable</th><th>Default</th><th>Allowed</th><th>What it controls</th></tr></thead>
+          <tbody>
+            <tr><td><code>RECON_FOUR_EYES_THRESHOLD_CENTS</code></td><td>50000</td><td>≥ 1</td><td>Resolving a reconciliation break of this amount or more needs a second approval.</td></tr>
+            <tr><td><code>RECON_HIGH_SEVERITY_CENTS</code></td><td>100000</td><td>≥ 1</td><td>Breaks of this amount or more are marked high severity.</td></tr>
+            <tr><td><code>RECON_BREAK_SLA_DAYS</code></td><td>5</td><td>≥ 1</td><td>Days a break may stay open before the aged-break sweep flags it.</td></tr>
+            <tr><td><code>RECON_COMPOSITE_WINDOW_DAYS</code></td><td>3</td><td>≥ 1</td><td>The date window of the last-resort "composite" match between a bank record and ledger movements; ambiguous matches go to a person.</td></tr>
+            <tr><td><code>RECON_CARD_SETTLE_DAYS</code></td><td>3</td><td>≥ 1</td><td>Days a posted card movement may wait for the network's report before a stale-pending break opens.</td></tr>
+          </tbody>
+        </table>
+
+        <h4>Hot accounts (split 12)</h4>
+        <table>
+          <thead><tr><th>Variable</th><th>Default</th><th>Allowed</th><th>What it controls</th></tr></thead>
+          <tbody>
+            <tr><td><code>HOT_ROUTE_REFRESH_MS</code></td><td>1000</td><td>≥ 1</td><td>How often each process reloads the list of hot accounts.</td></tr>
+            <tr><td><code>HOT_BALANCE_TTL_MS</code></td><td>5000</td><td>≥ 1</td><td>How long a cached hot-account balance may live. A correctness bound, not a speed setting: it limits how long a stale balance can survive a crash.</td></tr>
+            <tr><td><code>HOT_ENQUEUE_RECOVERY_MS</code></td><td>5000</td><td>≥ 1</td><td>Interval and age threshold of the recovery sweep, which sends queued writes whose queue message was never sent (for example after a crash).</td></tr>
+            <tr><td><code>HOT_WRITE_RETENTION_DAYS</code></td><td>7</td><td>≥ 1</td><td>Days finished queued writes are kept.</td></tr>
+            <tr><td><code>HOT_PROMOTE_RETRIES_PER_MIN</code></td><td>20</td><td>≥ 1</td><td rowspan="2">An account becomes hot automatically when it has at least this many transaction retries in each of the last <code>HOT_PROMOTE_SUSTAIN_MIN</code> minutes.</td></tr>
+            <tr><td><code>HOT_PROMOTE_SUSTAIN_MIN</code></td><td>2</td><td>≥ 1</td></tr>
+            <tr><td><code>HOT_DEMOTE_WRITES_PER_MIN</code></td><td>2</td><td>≥ 0</td><td rowspan="2">An automatically promoted account goes back to normal when its writes over the last <code>HOT_DEMOTE_SUSTAIN_MIN</code> minutes fall below this rate.</td></tr>
+            <tr><td><code>HOT_DEMOTE_SUSTAIN_MIN</code></td><td>30</td><td>≥ 1</td></tr>
+            <tr><td><code>HOT_FLAP_COOLDOWN_MIN</code></td><td>60</td><td>≥ 0</td><td>Minimum minutes between automatic changes for one account.</td></tr>
+            <tr><td><code>HOT_MAX_ACCOUNTS</code></td><td>64</td><td>≥ 1</td><td>Most accounts that may be hot at once.</td></tr>
+          </tbody>
+        </table>
+
+        <h4>Operations and observability (split 13)</h4>
+        <table>
+          <thead><tr><th>Variable</th><th>Default</th><th>Allowed</th><th>What it controls</th></tr></thead>
+          <tbody>
+            <tr><td><code>MODE_CACHE_MS</code></td><td>1000</td><td>≥ 1</td><td>How often each process re-reads the degradation mode (full, or a reduced mode set through <code>/ops/mode</code>).</td></tr>
+            <tr><td><code>SLO_FLUSH_MS</code></td><td>10000</td><td>≥ 1</td><td>How often request measurements are written to the database.</td></tr>
+            <tr><td><code>OPS_SPAN_RETENTION_DAYS</code></td><td>7</td><td>≥ 1</td><td>Days trace spans are kept.</td></tr>
+            <tr><td><code>OPS_SLO_RETENTION_DAYS</code></td><td>90</td><td>≥ 1</td><td>Days SLO data is kept (one quarter).</td></tr>
+            <tr><td><code>ALARM_REFIRE_MINUTES</code></td><td>60</td><td>≥ 1</td><td>Minimum minutes before the same alarm fires again.</td></tr>
+            <tr><td><code>TRACE_SAMPLE_PCT</code></td><td>100</td><td>0 to 100</td><td>Percentage of requests traced.</td></tr>
+            <tr><td><code>SUSPENSE_ALARM_CENTS</code></td><td>1000000</td><td>≥ 1</td><td>Alarm when the suspense account's balance, positive or negative, exceeds this.</td></tr>
+            <tr><td><code>FRAUD_FREEZE_SPIKE</code></td><td>10</td><td>≥ 1</td><td>Alarm when more accounts than this are frozen by the risk rules within 10 minutes.</td></tr>
+          </tbody>
+        </table>
+        <p>Two values look like settings but are fixed in the code with no variable: the database
+          pool's idle timeout (10 s) and the allowed clock skew when checking tokens (30 s).</p>
+        <p class="src">Source: <code>packages/config/src/env.ts</code>, <code>packages/db/src/with-transaction.ts</code>, <code>packages/outbox/src/repo.ts</code>, <code>packages/hot-accounts/src/evaluator.ts</code>, <code>packages/observability/src/alarms.ts</code>, <code>packages/observability/src/tracing.ts</code></p>
+      </section>
+    </section>
+
+    <section id="config">
+      <h2>How configuration is loaded</h2>
+      <p>Configuration travels a fixed path, the same in every process:</p>
+<pre class="diagram"><code>.env file ──▶ node --env-file=.env ──▶ process.env ──▶ initConfig() ──▶ frozen Config ──▶ getConfig()
+              (Node loads the file      (the process's    (reads and checks      (one object,     (everything
+               before any code runs)     environment)      every variable)        read-only)       else reads this)</code></pre>
+
+      <section id="env-file">
+        <h3>Step 1: Node reads .env</h3>
+        <p>Every script that runs code starts Node with <code>--env-file=.env</code>, for example
+          <code>node --env-file=.env services/api/src/main.ts</code>. Node reads the file before
+          any code runs and adds each <code>NAME=value</code> line to the process's environment
+          (<code>process.env</code>).</p>
+        <ul>
+          <li><strong>Your shell wins.</strong> A variable already set in the environment is not
+            replaced by the file. That is how to override one value for one run:
+            <code>PORT=3001 npm run start:ledger</code>.</li>
+          <li><strong>A missing file stops Node at once</strong> with <code>node: .env: not
+            found</code> and exit code 9. Run <code>npm run infra:up</code>, which creates it, or
+            <code>cp .env.example .env</code>.</li>
+          <li><strong>Tests load it differently.</strong> <code>npm test</code> runs Vitest without
+            <code>--env-file</code>. The integration test project loads <code>.env</code> itself in
+            <code>test/setup.ts</code> and stops with "integration tests need …/.env — run
+            <code>npm run infra:up</code> first" when the file is missing. The unit project does
+            not load it.</li>
+        </ul>
+        <p class="src">Source: <code>package.json</code>, <code>test/setup.ts</code>, <code>vitest.config.ts</code></p>
+      </section>
+
+      <section id="init-config">
+        <h3>Step 2: initConfig and getConfig</h3>
+        <p>Each entry point (each service's <code>main.ts</code>, <code>infra/migrate.ts</code>,
+          <code>infra/bootstrap.ts</code>) calls <code>await initConfig()</code> once, first.
+          <code>initConfig()</code> reads <code>process.env</code>, checks every variable on this page
+          (all of them, in every process, whether or not that process uses them), resolves secret
+          references, and stores the result as one frozen (read-only) <code>Config</code> object. A
+          second call returns the same object.</p>
+        <p>Everything else calls <code>getConfig()</code>, which returns that object, for example
+          <code>getConfig().http.port</code>. Calling it before <code>initConfig()</code> has
+          finished throws "getConfig() called before initConfig() completed". Tests replace the
+          configuration through <code>resetConfig</code> and <code>resetConfigWith</code>, which
+          also drop the cached AWS and Redis clients so the new values take effect.</p>
+        <p class="src">Source: <code>packages/config/src/store.ts</code>, <code>packages/config/src/index.ts</code></p>
+      </section>
+
+      <section id="validation">
+        <h3>Validation and errors</h3>
+        <p>The rules <code>initConfig()</code> applies:</p>
+        <table>
+          <thead><tr><th>Kind</th><th>Rule</th><th>Example error</th></tr></thead>
+          <tbody>
+            <tr><td>Required text</td><td>Must be present: <code>DATABASE_URL</code> and the five secrets.</td><td><code>AUTH_JWT_SECRET is required but was not set</code></td></tr>
+            <tr><td>Set but empty</td><td><code>NAME=</code> with nothing after it is an error, never a silent fall-back to the default. Exceptions: an empty <code>AWS_ENDPOINT_URL</code> or <code>RAIL_WEBHOOK_BASE_URL</code> counts as unset, and <code>READ_SIDE_QUEUE_SUFFIX</code> is taken as-is.</td><td><code>DATABASE_URL is set but empty</code></td></tr>
+            <tr><td>Whole numbers</td><td>Plain decimal digits only, so <code>0x14</code>, <code>1e3</code> and <code> 20 </code> are refused, and within the variable's range.</td><td><code>PORT must be a decimal integer, got "abc"</code><br><code>PORT must be between 1 and 65535, got 70000</code></td></tr>
+            <tr><td>Choices</td><td>Must match one listed value exactly, in lower case.</td><td><code>LOG_LEVEL must be one of debug, info, warn, error, got "verbose"</code><br><code>BANK_RAIL must be one of log, simulated, got "real"</code></td></tr>
+            <tr><td>Secrets</td><td>The five secret variables must be at least 32 characters. Each may instead hold <code>secretsmanager://&lt;name&gt;</code>, which is fetched from AWS Secrets Manager at startup and then length-checked. The local stack has no Secrets Manager, so local values are plain text.</td><td><code>QR_SIGNING_SECRET must be at least 32 characters, got 12</code></td></tr>
+            <tr><td>Cross-check</td><td>Customers may not get longer to dispute than the card network accepts.</td><td><code>SUPPORT_DISPUTE_FILING_WINDOW_DAYS (90) must not exceed CARD_CHARGEBACK_FILING_DAYS (60)</code></td></tr>
+          </tbody>
+        </table>
+        <p>The first problem found stops the process. Services do not catch it, so Node prints the
+          error and exits with code 1. With an empty environment it looks like this (shortened):</p>
+        <pre class="output"><code>file:///…/packages/config/src/env.ts:213
+    throw new ConfigError(`${key} is required but was not set`);
+          ^
+
+ConfigError: AUTH_JWT_SECRET is required but was not set
+    at str (…/packages/config/src/env.ts:213:11)
+    …
+  code: 'config_invalid',
+  httpStatus: 500,
+  details: undefined
+}
+
+Node.js v24.16.0</code></pre>
+        <p><code>npm run db:migrate</code> and <code>npm run infra:bootstrap</code> catch the error
+          instead and print it as a JSON log line, <code>"msg":"migration failed"</code> or
+          <code>"msg":"bootstrap failed"</code>, then exit with code 1.</p>
+        <p class="src">Source: <code>packages/config/src/env.ts</code>, <code>infra/migrate.ts</code>, <code>infra/bootstrap.ts</code></p>
+      </section>
+
+      <section id="lint-fence">
+        <h3>The one-file rule</h3>
+        <p><code>packages/config/src/env.ts</code> is the only file in the application allowed to
+          read <code>process.env</code>. ESLint enforces it (<code>npm run lint</code>, part of
+          <code>verify</code>). The rule from <code>eslint.config.js</code>:</p>
+        <pre><code>const ENV_MESSAGE =
+  'process.env is read in exactly one place: packages/config/src/env.ts. Use @app/config.';
+
+    rules: {
+      'no-restricted-properties': [
+        'error',
+        { object: 'process', property: 'env', message: ENV_MESSAGE },
+      ],
+      'no-restricted-syntax': ['error', ...PROCESS_SELECTORS],
+    },</code></pre>
+        <p><code>PROCESS_SELECTORS</code> closes the two ways around it: importing
+          <code>process</code> (or <code>node:process</code>) as a module, and destructuring it
+          (<code>const { env } = process</code>). The rule is switched off only for
+          <code>packages/config/src/env.ts</code>, test files, <code>infra/**</code> and
+          <code>vitest.config.ts</code>.</p>
+        <p>A second rule bans the names that usually signal "am I running locally?" logic:</p>
+        <pre><code>const BANNED_IDENTIFIERS = [
+  'NODE_ENV',
+  'isLocal',
+  'IS_LOCAL',
+  'isProduction',
+  'isTest',
+  'LOCALSTACK',
+];</code></pre>
+        <p>A test, <code>packages/config/test/aws-endpoint-url-only.test.ts</code>, backs both rules
+          up: it scans every <code>packages/*/src</code> and <code>services/*/src</code> file for
+          environment-flavoured branching or a hard-coded endpoint, refuses inline
+          <code>eslint-disable</code> comments for either rule, and checks that local-or-cloud
+          branching stays inside <code>packages/config</code>.</p>
+        <p class="src">Source: <code>eslint.config.js</code>, <code>packages/config/test/aws-endpoint-url-only.test.ts</code></p>
+      </section>
+
+      <section id="endpoint-switch">
+        <h3>Local or AWS: one switch</h3>
+        <p>There is no <code>isLocal</code> flag and no <code>NODE_ENV</code>. The only difference
+          between running locally and running in AWS is whether <code>AWS_ENDPOINT_URL</code> is
+          set. <code>packages/config/src/aws.ts</code> builds every AWS client (DynamoDB, SQS, SNS,
+          EventBridge, S3, KMS) from it:</p>
+        <table>
+          <thead><tr><th></th><th><code>AWS_ENDPOINT_URL</code> set (local)</th><th>Unset or empty (AWS)</th></tr></thead>
+          <tbody>
+            <tr><td>Where requests go</td><td>That URL: LocalStack on <code>127.0.0.1:54567</code></td><td>The SDK's normal AWS endpoints</td></tr>
+            <tr><td>Credentials</td><td>Fixed dummy credentials, which LocalStack accepts</td><td>The SDK's default credential chain, for example the IAM role of the machine</td></tr>
+            <tr><td>S3 addressing</td><td>Path-style (<code>forcePathStyle: true</code>), which LocalStack needs</td><td>The SDK default</td></tr>
+          </tbody>
+        </table>
+        <p>Redis and OpenSearch are not part of the switch; they always use
+          <code>REDIS_URL</code> and <code>OPENSEARCH_URL</code>. Behaviour choices such as
+          <code>BANK_RAIL</code> or <code>KYC_PROVIDER</code> are ordinary settings, never inferred
+          from where the code runs.</p>
+        <p class="src">Source: <code>packages/config/src/aws.ts</code>, <code>packages/config/src/env.ts</code></p>
+      </section>
+    </section>
+
+    <section id="migrations">
+      <h2>Database migrations</h2>
+      <p>The database schema is built by plain SQL files in <code>infra/migrations/</code>: 34
+        today, from <code>0001_outbox_events.sql</code> to
+        <code>0034_card_chargebacks_validate.sql</code>. <code>npm run db:migrate</code> applies
+        the ones not yet applied. Services never migrate at startup. The only other caller is the
+        test helper <code>useTestSchema</code>, which migrates a private schema for each test suite
+        (named <code>test_</code> plus 8 hex characters) and drops it afterwards.</p>
+
+      <section id="migrate-run">
+        <h3>What db:migrate does</h3>
+        <ol>
+          <li><strong>Finds the files.</strong> Only names that match four digits, an underscore, a
+            name and <code>.sql</code> count (for example <code>0001_outbox_events.sql</code>; other
+            files are ignored). They are sorted by name; the zero-padded numbers make that numeric
+            order.</li>
+          <li><strong>Prepares its connection.</strong> It checks that the target schema exists
+            (<code>public</code> by default), points <code>search_path</code> at it, and switches off
+            the statement timeout for its own connection.</li>
+          <li><strong>Takes a lock.</strong> A Postgres advisory lock keyed on the schema, so two
+            runners on the same schema wait for each other instead of colliding.</li>
+          <li><strong>Reads its record.</strong> It creates the <code>schema_migrations</code>
+            table if it is missing, then loads every applied version and checksum.</li>
+          <li><strong>Checks every checksum first.</strong> It computes a SHA-256 checksum of each
+            file's bytes and compares it with the recorded one, for every applied file, before
+            applying anything.</li>
+          <li><strong>Applies new files, one transaction each.</strong> Each new file runs inside
+            a transaction together with its <code>schema_migrations</code> row, so a file is either
+            fully applied and recorded, or not at all. A file that contains its own
+            <code>BEGIN</code>, <code>START TRANSACTION</code>, <code>COMMIT</code> or
+            <code>ROLLBACK</code> is refused. Only the error "tuple concurrently updated" is
+            retried, up to 3 attempts.</li>
+          <li><strong>Cleans up.</strong> It releases the lock, resets the connection's settings and
+            logs which versions it applied and which it skipped.</li>
+        </ol>
+        <p>The record table:</p>
+        <table>
+          <thead><tr><th>Column</th><th>Type</th><th>Holds</th></tr></thead>
+          <tbody>
+            <tr><td><code>version</code></td><td><code>TEXT</code>, primary key</td><td>The file name without <code>.sql</code>, for example <code>0001_outbox_events</code></td></tr>
+            <tr><td><code>checksum</code></td><td><code>TEXT</code></td><td>The SHA-256 of the file, in hex</td></tr>
+            <tr><td><code>applied_at</code></td><td><code>TIMESTAMPTZ</code></td><td>When it was applied (defaults to now)</td></tr>
+            <tr><td><code>duration_ms</code></td><td><code>INTEGER</code></td><td>How long it took</td></tr>
+          </tbody>
+        </table>
+        <p>Some migrations seed data the code depends on. 0010 seeds the risk rules; the API and
+          ledger refuse to start while that table is empty ("risk_rules is empty: refusing to boot
+          an allow-all gate (§6.7)"). 0020 sets the operating mode to <code>full</code>. 0003
+          creates the database roles and 0016 the <code>audit</code> schema.</p>
+        <p class="src">Source: <code>infra/migrate.ts</code>, <code>packages/db/src/migrate.ts</code>, <code>packages/risk/src/config-cache.ts</code>, <code>infra/migrations/</code></p>
+      </section>
+
+      <section id="checksums">
+        <h3>Never edit an applied migration</h3>
+        <p>Once a file has been applied, its checksum is recorded. If the file changes afterwards,
+          even by one character, the next run stops before applying anything:</p>
+        <pre class="output"><code>{"level":50,"time":…,"err":{…,"message":"migration 0012_… has already been applied but its contents changed",…},"msg":"migration failed"}</code></pre>
+        <p><code>"level":50</code> means error, and the exit code is 1. The error code is
+          <code>migration_checksum_mismatch</code>. The fix is to put the file back exactly as it
+          was and make your change in a new migration. On your own machine only, you can also wipe
+          the database and start over (<a href="#reset">Reset everything</a>).</p>
+        <p><code>.gitattributes</code> stores every <code>.sql</code> file with LF line endings, so
+          the checksum is the same on every operating system.</p>
+        <p class="src">Source: <code>packages/db/src/migrate.ts</code>, <code>packages/db/src/errors.ts</code>, <code>.gitattributes</code></p>
+      </section>
+
+      <section id="add-migration">
+        <h3>Add a migration</h3>
+        <ol class="steps">
+          <li>
+            <h4>Create the next file</h4>
+            <p>The next free number is 0035, so a new file is named like
+              <code>infra/migrations/0035_short_description.sql</code>: four digits, an
+              underscore, a short name in lower case.</p>
+          </li>
+          <li>
+            <h4>Write plain SQL, without transaction control</h4>
+            <p>The runner already wraps the file in a transaction, so do not write
+              <code>BEGIN</code> or <code>COMMIT</code>. If the migration changes something shared
+              by every schema, such as roles or grants, start it with an advisory lock as 0016, 0019,
+              0022 and 0028 do. Otherwise parallel test suites, each migrating its own schema, can
+              race on the shared catalog and fail with "tuple concurrently updated".</p>
+          </li>
+          <li>
+            <h4>Apply it</h4>
+            <pre><code>npm run db:migrate</code></pre>
+            <p>Success: the log line lists your file under <code>"applied"</code>. The integration
+              tests apply it automatically, because each suite migrates its own schema.</p>
+          </li>
+          <li>
+            <h4>Treat it as permanent once shared</h4>
+            <p>After the file is merged or applied on a shared database, do not edit it. Fix
+              mistakes with another new migration.</p>
+          </li>
+        </ol>
+        <p class="src">Source: <code>packages/db/src/migrate.ts</code>, <code>BUILD-GUIDE.md</code> (section 7), <code>infra/migrations/</code></p>
+      </section>
+    </section>
+
+    <section id="bootstrap">
+      <h2>LocalStack bootstrap</h2>
+      <p><code>npm run infra:bootstrap</code> runs <code>infra/bootstrap.ts</code>, which creates
+        the AWS resources that must exist before any service or test starts. It runs separately
+        from <code>db:migrate</code>, and strictly before the tests, because LocalStack answers an
+        event sent to a missing bus with <code>FailedEntryCount: 0</code>: the outbox would mark
+        events as published while nothing was delivered.</p>
+
+      <section id="bootstrap-creates">
+        <h3>What it creates</h3>
+        <table>
+          <thead><tr><th>Resource</th><th>Name (setting)</th><th>Details</th><th>Code</th></tr></thead>
+          <tbody>
+            <tr><td>DynamoDB table</td><td><code>IdempotencyKeys</code> (<code>IDEMPOTENCY_TABLE</code>)</td><td>Key <code>pk</code> (string, hash key), on-demand billing, time-to-live on the <code>ttl</code> attribute. Waits up to 60 s for the table to become active, then checks its shape.</td><td><code>infra/bootstrap.ts</code></td></tr>
+            <tr><td>EventBridge bus</td><td><code>wallet-events</code> (<code>EVENT_BUS_NAME</code>)</td><td>The bus the outbox publishes every event to.</td><td><code>infra/bootstrap.ts</code></td></tr>
+            <tr><td>KMS key and alias</td><td>Alias from <code>KYC_KMS_KEY_ALIAS</code></td><td>A key described as "wallet PII envelope key (split 03)". Created only when the alias does not already point to a key.</td><td><code>packages/kyc/src/bootstrap.ts</code></td></tr>
+            <tr><td>S3 bucket</td><td><code>wallet-kyc-documents</code> (<code>KYC_DOCS_BUCKET</code>)</td><td>Object Lock enabled, versioning on, all public access blocked, encrypted by default with the KMS key above, and a lifecycle rule (<code>kyc-doc-tiering</code>) that moves files under <code>kyc/</code> to Glacier Instant Retrieval after 30 days and to Glacier after 365.</td><td><code>packages/kyc/src/bootstrap.ts</code></td></tr>
+            <tr><td>S3 bucket</td><td><code>wallet-settlement-files</code> (<code>SETTLEMENT_BUCKET</code>)</td><td>A plain bucket for settlement files.</td><td><code>packages/rails/src/bootstrap.ts</code></td></tr>
+            <tr><td>SQS FIFO queue</td><td><code>wallet-hot-writes-dlq.fifo</code></td><td>The dead-letter queue: keeps failed messages for 14 days.</td><td><code>packages/hot-accounts/src/bootstrap.ts</code></td></tr>
+            <tr><td>SQS FIFO queue</td><td><code>wallet-hot-writes.fifo</code></td><td>Queued writes for hot accounts, in order per account. Visibility timeout 30 s, retention 4 days, long polling 20 s; a message received 5 times without success moves to the dead-letter queue.</td><td><code>packages/hot-accounts/src/bootstrap.ts</code></td></tr>
+          </tbody>
+        </table>
+        <p class="src">Source: <code>infra/bootstrap.ts</code>, <code>packages/kyc/src/bootstrap.ts</code>, <code>packages/rails/src/bootstrap.ts</code>, <code>packages/hot-accounts/src/bootstrap.ts</code></p>
+      </section>
+
+      <section id="bootstrap-not">
+        <h3>What it does not create</h3>
+        <p>Each consumer creates its own queues and rules when it starts, and the tests create
+          what they need. If you start a service, its resources appear then.</p>
+        <table>
+          <thead><tr><th>Resource</th><th>Created by</th></tr></thead>
+          <tbody>
+            <tr><td>Queues <code>risk-scoring</code> and <code>risk-scoring-dlq</code>, and the rule that routes completed transfers, top-ups, withdrawals and payments to them</td><td>risk-scorer, at startup</td></tr>
+            <tr><td>Queues <code>read-side-index</code> and <code>read-side-notify</code> (each with a <code>-dlq</code>), and their rules</td><td>read-indexer, at startup</td></tr>
+            <tr><td>OpenSearch indices <code>wallet_txn-v1-</code> plus year and month (this month and next), with the aliases <code>wallet_txn_read</code> and <code>wallet_txn_write</code></td><td>read-indexer and read-api, at startup</td></tr>
+            <tr><td>Bucket <code>wallet-statements</code></td><td>read-indexer, at startup</td></tr>
+            <tr><td>Queue <code>support-chargebacks</code> and its rule</td><td>support, at startup</td></tr>
+            <tr><td>Queue <code>ops-observability</code> and its rule</td><td>ops, at startup</td></tr>
+            <tr><td>Bucket <code>wallet-support-audit-export</code> (Object Lock)</td><td>support and ops, at startup</td></tr>
+            <tr><td>Bucket <code>wallet-dispute-evidence</code> (<code>SUPPORT_EVIDENCE_BUCKET</code>)</td><td>Nothing in the repository</td></tr>
+          </tbody>
+        </table>
+        <p>The api, ledger and hot-accounts services also create the two hot-write queues
+          themselves at startup.</p>
+        <p class="src">Source: <code>services/*/src/main.ts</code>, <code>packages/risk/src/bootstrap.ts</code>, <code>packages/history/src/bootstrap.ts</code>, <code>packages/support-ops/src/routes.ts</code></p>
+      </section>
+
+      <section id="bootstrap-rerun">
+        <h3>Running it again</h3>
+        <p>It is safe to run as often as you like. Each step treats "already exists" as success
+          and nothing else: an existing table, bus, bucket or alias is kept. An existing table is
+          also checked: if its key, billing mode or time-to-live attribute differs, the bootstrap
+          stops with <code>existing table "IdempotencyKeys" does not match the §3.3 shape</code>
+          instead of adopting it.</p>
+        <p>Run it again after anything that restarts LocalStack: <code>npm run infra:down</code>
+          and <code>infra:up</code>, a Docker restart, a Mac reboot, or a change to Docker's
+          resource settings. LocalStack keeps its resources in memory, so they are gone each time.
+          On later runs, some of the "created" lines may not appear; the final
+          <code>bootstrap complete</code> line and exit code 0 are what matter.</p>
+        <p class="src">Source: <code>infra/bootstrap.ts</code>, <code>infra/compose.yaml</code></p>
+      </section>
+    </section>
+
+    <section id="services">
+      <h2>Running the services</h2>
+      <p>You do not need any service running for <code>npm run verify</code>: the tests start
+        what they need in-process. Start services when you want to call the API by hand. Each
+        service is a long-running process; it keeps the terminal busy and writes JSON log lines,
+        including a metrics line every 30 seconds. Press <kbd>Ctrl</kbd>+<kbd>C</kbd> to stop it.
+        Before starting any service, complete the <a href="#first-run">first run</a> (stack up,
+        migrated, bootstrapped).</p>
+
+      <section id="services-table">
+        <h3>The thirteen services</h3>
+        <p>Eight have an npm script. The other five have none; start them with the
+          <code>node</code> command shown, which is exactly what the scripts do.</p>
+        <table>
+          <thead><tr><th>Service</th><th>Start with</th><th>HTTP</th><th>What it does</th><th>Also needs</th></tr></thead>
+          <tbody>
+            <tr><td>api</td><td><code>npm run start:api</code></td><td><code>PORT</code></td><td>The main API: KYC, top-ups and withdrawals, merchant payments, requests and bill splits, hot-account status, cards and the card processor's webhook. Background jobs every 5 s (KYC checks and upload sweep, merchant KYB sync, payment expiry, payout sync, request expiry, card authorization expiry) and a payout batch every 60 s.</td><td>Redis; the DynamoDB table, KMS key and KYC bucket from the bootstrap</td></tr>
+            <tr><td>ledger</td><td><code>npm run start:ledger</code></td><td><code>PORT</code></td><td>Transfers (<code>POST /v1/transfers</code>, <code>GET /v1/transfers/:id</code>) and <code>GET /v1/wallets/me</code>. Releases expired holds every 30 s.</td><td>Redis; the DynamoDB table from the bootstrap</td></tr>
+            <tr><td>outbox-publisher</td><td><code>npm run start:outbox-publisher</code></td><td>None</td><td>Publishes new outbox rows to the <code>wallet-events</code> bus.</td><td>The bus from the bootstrap</td></tr>
+            <tr><td>risk-scorer</td><td><code>npm run start:risk-scorer</code></td><td>None</td><td>Scores completed transfers, top-ups, withdrawals and payments.</td><td>Redis; the bus from the bootstrap (it attaches its rule there)</td></tr>
+            <tr><td>saga-worker</td><td><code>npm run start:saga-worker</code></td><td>None</td><td>Every 250 ms: processes rail webhook events and advances multi-step money movements (sagas).</td><td>None beyond Postgres</td></tr>
+            <tr><td>funding-sources</td><td><code>npm run start:funding-sources</code></td><td><code>PORT</code></td><td>The funding-sources API (split 04). Runs the rail simulator every 25 ms when <code>BANK_RAIL</code> or <code>CARD_RAIL</code> is <code>simulated</code>.</td><td>None beyond Postgres</td></tr>
+            <tr><td>hot-accounts</td><td><code>npm run start:hot-accounts</code></td><td>None</td><td>Applies queued writes for hot accounts, evaluates promotion and demotion every 30 s, recovers stuck writes, and clears old ones hourly.</td><td>Redis</td></tr>
+            <tr><td>ops</td><td><code>npm run start:ops</code></td><td><code>PORT</code></td><td>Operator routes (<code>/ops/mode</code>, <code>/ops/audit/chain</code>, <code>/ops/coverage</code>). Watches every event; verifies the audit chain every 6 hours, evaluates alarms every 60 s, exports and sweeps hourly.</td><td>Redis; the bus from the bootstrap</td></tr>
+            <tr><td>read-api</td><td><code>node --env-file=.env services/read-api/src/main.ts</code></td><td><code>PORT</code></td><td>Transaction history, notifications and statements routes.</td><td>OpenSearch, Redis</td></tr>
+            <tr><td>read-indexer</td><td><code>node --env-file=.env services/read-indexer/src/main.ts</code></td><td>None</td><td>Indexes events into OpenSearch for history search, and runs statement jobs every 5 s.</td><td>OpenSearch, Redis; the bus from the bootstrap</td></tr>
+            <tr><td>notifier</td><td><code>node --env-file=.env services/notifier/src/main.ts</code></td><td>None</td><td>Sends notifications through a log-only provider (it writes them to the log), with a sweep every 10 s.</td><td>The <code>read-side-notify</code> queue, which read-indexer creates: start read-indexer first</td></tr>
+            <tr><td>reconciliation</td><td><code>node --env-file=.env services/reconciliation/src/main.ts</code></td><td><code>PORT</code></td><td>Reconciliation routes under <code>/v1/ops/reconciliation/</code>; a tick every 60 s drives the nightly ingest, the drift check and the break sweeps.</td><td>None beyond Postgres</td></tr>
+            <tr><td>support</td><td><code>node --env-file=.env services/support/src/main.ts</code></td><td><code>PORT</code></td><td>Support and chargeback routes; a tick every 5 s and an hourly audit export.</td><td>The bus from the bootstrap</td></tr>
+          </tbody>
+        </table>
+        <p>Every service uses Postgres and needs <code>DATABASE_URL</code>. "Also needs" lists the
+          other parts of the stack each one connects to. Resources a service creates for itself at
+          startup are listed under <a href="#bootstrap-not">What it does not create</a>.
+          <a href="api.html">API basics</a> explains how to call the HTTP routes.</p>
+        <div class="note"><strong>The services listen on every network interface</strong>
+          <p>HTTP services bind to <code>0.0.0.0</code>, so other machines on your network can
+            reach them unless the macOS firewall blocks it. The Docker containers, by contrast, are
+            bound to <code>127.0.0.1</code>.</p>
+        </div>
+        <p class="src">Source: <code>package.json</code>, <code>services/*/src/main.ts</code></p>
+      </section>
+
+      <section id="event-flow">
+        <h3>How events travel</h3>
+        <p>Why some services need others: business code never sends events directly. It writes an
+          outbox row in the same database transaction as the change itself, and the outbox
+          publisher forwards it.</p>
+<pre class="diagram"><code>api, ledger, support, ...   write business rows AND an outbox row in ONE transaction
+        │
+        ▼
+Postgres table outbox_events
+        │  outbox-publisher claims new rows (every OUTBOX_POLL_INTERVAL_MS, 200 ms)
+        ▼
+EventBridge bus wallet-events   (in LocalStack; created by npm run infra:bootstrap)
+        │  one rule per consumer matches the event types it wants
+        ├──▶ SQS risk-scoring          ──▶ risk-scorer
+        ├──▶ SQS read-side-index       ──▶ read-indexer ──▶ OpenSearch
+        ├──▶ SQS read-side-notify      ──▶ notifier
+        ├──▶ SQS support-chargebacks   ──▶ support   (card.chargeback.opened only)
+        └──▶ SQS ops-observability     ──▶ ops       (no filter: every event)
+
+api, ledger ── writes for a "hot" account ──▶ SQS FIFO wallet-hot-writes.fifo ──▶ hot-accounts</code></pre>
+        <p>So an event reaches its consumer only while the outbox publisher runs and the
+          consumer's queue exists. Without the publisher, events wait safely in
+          <code>outbox_events</code>.</p>
+        <p class="src">Source: <code>packages/outbox/</code>, <code>packages/risk/src/bootstrap.ts</code>, <code>packages/history/src/bootstrap.ts</code>, <code>packages/support-ops/</code>, <code>packages/observability/</code>, <code>packages/hot-accounts/src/bootstrap.ts</code></p>
+      </section>
+
+      <section id="port-override">
+        <h3>Running two at once</h3>
+        <p>All seven HTTP services read the same <code>PORT</code> variable, and
+          <code>.env</code> sets it to 3000. A second one started with the same setting fails with
+          <code>listen EADDRINUSE: address already in use 0.0.0.0:3000</code>. Give each extra
+          service its own port on the command line; a variable set in the shell wins over
+          <code>.env</code>:</p>
+        <pre><code>PORT=3001 npm run start:ledger</code></pre>
+        <pre><code>PORT=3002 node --env-file=.env services/read-api/src/main.ts</code></pre>
+        <p>Use a separate terminal tab for each service. To see what holds a port:
+          <code>lsof -nP -iTCP:3000 -sTCP:LISTEN</code>.</p>
+      </section>
+
+      <section id="api-walkthrough">
+        <h3>Walkthrough: start the API and check its health</h3>
+        <ol class="steps">
+          <li>
+            <h4>Check the stack</h4>
+            <p>The stack must be up, migrated and bootstrapped (the <a href="#first-run">first
+              run</a>). The API reads the risk rules from the database and refuses to start without
+              them.</p>
+          </li>
+          <li>
+            <h4>Start the API</h4>
+            <pre><code>npm run start:api</code></pre>
+            <p>What happens, in order: <code>initConfig()</code> checks the configuration; the API
+              makes sure the hot-write queues exist; it loads the risk rules and sets up its Redis
+              client; it registers its routes; it starts listening on <code>PORT</code> on all interfaces.
+              Expected output (other lines may appear in between):</p>
+            <pre class="output"><code>&gt; start:api
+&gt; node --env-file=.env services/api/src/main.ts
+
+{"level":30,"time":…,"queue":"wallet-hot-writes.fifo","msg":"hot-write FIFO queues ensured"}
+…
+{"level":30,"time":…,"port":3000,"msg":"api listening"}</code></pre>
+            <p>Success is the <code>api listening</code> line. Leave this terminal running.</p>
+          </li>
+          <li>
+            <h4>Call the health check</h4>
+            <p>Open a second terminal tab and run:</p>
+            <pre><code>curl -i http://127.0.0.1:3000/healthz</code></pre>
+            <p><code>-i</code> shows the response headers as well as the body. Expected output
+              (other headers left out; their order may differ):</p>
+            <pre class="output"><code>HTTP/1.1 200 OK
+x-correlation-id: req_…
+content-type: application/json; charset=utf-8
+…
+
+{"status":"ok"}</code></pre>
+            <p><code>/healthz</code> needs no login. It runs <code>SELECT 1</code> against
+              Postgres and answers <code>200 {"status":"ok"}</code>, or <code>503
+              {"status":"degraded"}</code> if Postgres does not answer within 1 second. Every
+              response carries an <code>x-correlation-id</code> header that identifies the request
+              in the logs.</p>
+          </li>
+          <li>
+            <h4>Check liveness and readiness</h4>
+            <pre><code>curl -s -w '\n' http://127.0.0.1:3000/livez</code></pre>
+            <pre class="output"><code>{"status":"ok","service":"api","gitSha":"dev"}</code></pre>
+            <pre><code>curl -s -w '\n' http://127.0.0.1:3000/readyz</code></pre>
+            <pre class="output"><code>{"status":"ready","mode":"full","checks":{"postgres":"ok","dynamodb":"ok"}}</code></pre>
+            <p><code>/livez</code> only confirms the process is running. <code>/readyz</code>
+              checks the API's real dependencies, Postgres and the DynamoDB table. If a check fails,
+              it answers 503 with <code>"status":"not_ready"</code> and <code>"failed"</code> next to
+              that check; <code>"dynamodb":"failed"</code> usually means the bootstrap needs to run
+              again. <code>-w '\n'</code> only adds a line break after the body.</p>
+          </li>
+          <li>
+            <h4>Stop it</h4>
+            <p>Press <kbd>Ctrl</kbd>+<kbd>C</kbd> in the first terminal. The API logs
+              <code>"signal":"SIGINT","msg":"api shutting down"</code>, closes its connections and
+              exits.</p>
+          </li>
+        </ol>
+        <p class="src">Source: <code>services/api/src/main.ts</code>, <code>packages/http/src/build-server.ts</code>, <code>packages/http/src/healthz.ts</code>, <code>packages/http/src/request-context.ts</code>, <code>packages/observability/src/readiness.ts</code></p>
+      </section>
+    </section>
+
+    <section id="commands">
+      <h2>Command reference</h2>
+      <p>Every script in <code>package.json</code>. Run each as <code>npm run &lt;name&gt;</code>,
+        except <code>test</code>, which also works as <code>npm test</code>.</p>
+      <table>
+        <thead><tr><th>Script</th><th>Runs</th><th>Use it to</th></tr></thead>
+        <tbody>
+          <tr><td><code>infra:up</code></td><td><code>{ [ -f .env ] || cp .env.example .env; } &amp;&amp; docker compose -f infra/compose.yaml up -d --wait</code></td><td>Create <code>.env</code> if missing, start the four containers and wait until healthy.</td></tr>
+          <tr><td><code>infra:down</code></td><td><code>docker compose -f infra/compose.yaml down</code></td><td>Stop and remove the containers; volumes are kept.</td></tr>
+          <tr><td><code>infra:bootstrap</code></td><td><code>node --env-file=.env infra/bootstrap.ts</code></td><td>Create the LocalStack resources.</td></tr>
+          <tr><td><code>db:migrate</code></td><td><code>node --env-file=.env infra/migrate.ts</code></td><td>Apply new SQL migrations.</td></tr>
+          <tr><td><code>test</code></td><td><code>vitest run --reporter=default --reporter=json --outputFile=.vitest-report.json</code></td><td>Run every test, unit and integration, and write the JSON report the coverage audit reads.</td></tr>
+          <tr><td><code>test:unit</code></td><td><code>vitest run --project unit</code></td><td>Run only the unit tests (no stack needed).</td></tr>
+          <tr><td><code>test:int</code></td><td><code>vitest run --project integration</code></td><td>Run only the integration tests (stack needed).</td></tr>
+          <tr><td><code>test:m3</code></td><td>The idempotency race test, 50 times in a row, stopping at the first failure</td><td>Hunt for a rare race in the idempotency claim.</td></tr>
+          <tr><td><code>typecheck</code></td><td><code>tsc --noEmit</code></td><td>Type-check without writing output.</td></tr>
+          <tr><td><code>lint</code></td><td><code>eslint .</code></td><td>Lint everything, including the configuration fences.</td></tr>
+          <tr><td><code>smoke</code></td><td><code>node --input-type=module -e "await import('@app/core')"</code></td><td>Prove the workspace links resolve and the code loads.</td></tr>
+          <tr><td><code>verify</code></td><td><code>typecheck</code>, <code>lint</code>, <code>smoke</code>, <code>test</code>, <code>coverage:audit</code>, in that order</td><td>The full gate. Exit code 0 means everything passed.</td></tr>
+          <tr><td><code>coverage:audit</code></td><td><code>node --env-file=.env infra/coverage/audit.ts</code></td><td>Check that every requirement maps to a passing test in the last report.</td></tr>
+          <tr><td><code>start:api</code></td><td><code>node --env-file=.env services/api/src/main.ts</code></td><td rowspan="8">Start one service. See <a href="#services-table">The thirteen services</a>.</td></tr>
+          <tr><td><code>start:ledger</code></td><td><code>node --env-file=.env services/ledger/src/main.ts</code></td></tr>
+          <tr><td><code>start:outbox-publisher</code></td><td><code>node --env-file=.env services/outbox-publisher/src/main.ts</code></td></tr>
+          <tr><td><code>start:risk-scorer</code></td><td><code>node --env-file=.env services/risk-scorer/src/main.ts</code></td></tr>
+          <tr><td><code>start:saga-worker</code></td><td><code>node --env-file=.env services/saga-worker/src/main.ts</code></td></tr>
+          <tr><td><code>start:funding-sources</code></td><td><code>node --env-file=.env services/funding-sources/src/main.ts</code></td></tr>
+          <tr><td><code>start:hot-accounts</code></td><td><code>node --env-file=.env services/hot-accounts/src/main.ts</code></td></tr>
+          <tr><td><code>start:ops</code></td><td><code>node --env-file=.env services/ops/src/main.ts</code></td></tr>
+        </tbody>
+      </table>
+      <p class="src">Source: <code>package.json</code>, <code>vitest.config.ts</code></p>
+    </section>
+
+    <section id="reset">
+      <h2>Reset everything</h2>
+      <p>Use this when the local setup is in a state you do not understand. It rebuilds the
+        database, LocalStack and <code>node_modules</code> from scratch.</p>
+      <div class="warn"><strong>This deletes all local data</strong>
+        <p>Step 2 deletes the Postgres volume: every table and row on this Mac. Step 3 deletes your
+          <code>.env</code>, including any values you changed. Nothing here touches your source
+          code or git history.</p>
+      </div>
+      <ol class="steps">
+        <li>
+          <h4>Stop running services</h4>
+          <p>Press <kbd>Ctrl</kbd>+<kbd>C</kbd> in every terminal that runs a service or tests.</p>
+        </li>
+        <li>
+          <h4>Remove the containers and their data</h4>
+          <pre><code>docker compose -f infra/compose.yaml down -v</code></pre>
+        </li>
+        <li>
+          <h4>Optional: start again from the template</h4>
+          <pre><code>rm .env</code></pre>
+          <p>Skip this step to keep your <code>.env</code>.</p>
+        </li>
+        <li>
+          <h4>Reinstall dependencies cleanly</h4>
+          <pre><code>npm ci</code></pre>
+        </li>
+        <li>
+          <h4>Rebuild the stack</h4>
+          <pre><code>npm run infra:up
+npm run db:migrate
+npm run infra:bootstrap</code></pre>
+          <p><code>infra:up</code> creates a fresh <code>.env</code> if you removed it.</p>
+        </li>
+        <li>
+          <h4>Prove it works</h4>
+          <pre><code>npm run verify</code></pre>
+          <p>Success: 159 test files and 1481 tests pass, the coverage audit passes, and
+            <code>echo $?</code> prints <code>0</code>.</p>
+        </li>
+      </ol>
+    </section>
+
+    <section id="setup-troubleshooting">
+      <h2>Troubleshooting setup</h2>
+      <p>Problems with Docker itself (the engine not running, ports, memory, disk, LocalStack
+        losing its resources) are covered in <a href="docker.html#troubleshooting">Docker
+        troubleshooting</a>. Test failures are covered in <a href="testing.html">Testing</a>.</p>
+      <table>
+        <thead><tr><th>You see</th><th>Cause</th><th>Fix</th></tr></thead>
+        <tbody>
+          <tr><td><code>npm error code EBADENGINE</code></td><td>Node is older than 24.12.</td><td><a href="#node">Install Node 24</a>, then run <code>npm install</code> again.</td></tr>
+          <tr><td><code>node: .env: not found</code></td><td>There is no <code>.env</code> in the folder you ran from.</td><td>Run from the repository root; run <code>npm run infra:up</code> or <code>cp .env.example .env</code>.</td></tr>
+          <tr><td><code>ConfigError: … is required but was not set</code>, <code>… is set but empty</code> or <code>… must be …</code></td><td>A variable is missing or invalid, in <code>.env</code> or in your shell.</td><td>Fix that variable (<a href="#validation">rules</a>). Compare your file with the template using the <code>diff</code> command under <a href="#env-example">Variables in .env.example</a>. Check your shell too, because a value set there wins over <code>.env</code>: <code>printenv PORT</code> prints the value if one is set.</td></tr>
+          <tr><td><code>connect ECONNREFUSED 127.0.0.1:55433</code> (or 54567, 56380, 59201)</td><td>The container behind that port is not running.</td><td><code>npm run infra:up</code>, then check with <code>docker compose -f infra/compose.yaml ps</code>.</td></tr>
+          <tr><td><code>relation "…" does not exist</code></td><td>The migrations have not been applied to this database.</td><td><code>npm run db:migrate</code>.</td></tr>
+          <tr><td><code>risk_rules is empty: refusing to boot an allow-all gate (§6.7)</code></td><td>The API or ledger started before the migrations (0010 seeds the rules).</td><td><code>npm run db:migrate</code>, then start the service again.</td></tr>
+          <tr><td><code>migration … has already been applied but its contents changed</code></td><td>An applied migration file was edited.</td><td>Restore the file; put the change in a new migration (<a href="#checksums">details</a>).</td></tr>
+          <tr><td><code>migration … manages its own transaction; the runner already wraps each file</code></td><td>The file contains <code>BEGIN</code>, <code>COMMIT</code> or similar.</td><td>Remove the transaction statements from the file.</td></tr>
+          <tr><td><code>tuple concurrently updated</code> during a migration</td><td>Two runs changed a shared catalog object (roles, grants) at the same moment.</td><td>Run it again; the runner already retries 3 times. In a new migration that touches shared objects, take an advisory lock first (<a href="#add-migration">details</a>).</td></tr>
+          <tr><td><code>existing table "IdempotencyKeys" does not match the §3.3 shape</code></td><td>LocalStack holds a table with an old shape.</td><td>Restart LocalStack to clear it, then bootstrap again (<a href="docker.html#t-localstack">steps</a>).</td></tr>
+          <tr><td><code>listen EADDRINUSE: address already in use 0.0.0.0:3000</code></td><td>Another service or program already uses that port.</td><td>Start with another port, <code>PORT=3001 npm run start:ledger</code> (<a href="#port-override">details</a>).</td></tr>
+          <tr><td><code>kyc.provider=vendor is reserved: no vendor implementation exists yet</code></td><td><code>KYC_PROVIDER</code> or <code>KYC_SCREENER</code> is set to <code>vendor</code>.</td><td>Use <code>log</code> or <code>simulated</code>.</td></tr>
+          <tr><td><code>/readyz</code> shows <code>"dynamodb":"failed"</code>, or events never reach their consumer</td><td>LocalStack restarted since the last bootstrap.</td><td><code>npm run infra:bootstrap</code> (<a href="docker.html#t-localstack">details</a>).</td></tr>
+          <tr><td><code>integration tests need …/.env — run `npm run infra:up` first</code></td><td>The integration tests could not find <code>.env</code>.</td><td><code>npm run infra:up</code>.</td></tr>
+        </tbody>
+      </table>
+      <p class="src">Source: <code>packages/config/src/env.ts</code>, <code>packages/db/src/migrate.ts</code>, <code>packages/risk/src/config-cache.ts</code>, <code>packages/kyc/src/ledger-adapter.ts</code>, <code>infra/bootstrap.ts</code>, <code>test/setup.ts</code>, <code>BUILD-GUIDE.md</code> (section 7)</p>
+    </section>
+  </main>
+</div>
+
+<footer class="site">Digital Wallet guide · generated from the code on <code>main</code> · <a href="index.html">Back to the start</a></footer>
+<script src="assets/guide.js"></script>
+</body>
+</html>

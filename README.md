@@ -41,7 +41,7 @@ Needs Node ≥ 24.12 and Docker with ~4 GB available.
 npm install
 npm run infra:up          # Postgres, LocalStack, Redis, OpenSearch — waits for healthy
 npm run db:migrate        # 34 SQL migrations, checksummed
-npm run infra:bootstrap   # DynamoDB table, event bus, queues, buckets
+npm run infra:bootstrap   # DynamoDB table, event bus, KMS key, buckets, FIFO queues
 npm run verify            # the full gate
 ```
 
@@ -52,6 +52,10 @@ machine does not collide.
 [`BUILD-GUIDE.md`](BUILD-GUIDE.md) has the full setup path, the per-split build order, the
 command reference, and a troubleshooting section written from real failures.
 
+New to Docker or to this kind of setup? Open [`docs/guide/index.html`](docs/guide/index.html) in a
+browser. It walks through every step with the expected output, documents each route with its
+payload, and includes the application overview as a PDF.
+
 ## Documents
 
 | | |
@@ -59,6 +63,7 @@ command reference, and a troubleshooting section written from real failures.
 | [`requirements.md`](requirements.md) | **What** is being built — F1–F15, N1–N10, M1–M9, and the X1–X10 exclusions with reasons |
 | [`project-manifest.md`](project-manifest.md) | The locked stack, the ten non-negotiables, the dependency graph, and §9's cross-split contract resolutions. Binding |
 | [`BUILD-GUIDE.md`](BUILD-GUIDE.md) | How to run it, how to work a split, and what each split teaches |
+| [`docs/guide/`](docs/guide/index.html) | The step-by-step guide: Docker, setup and configuration, API basics, every route with its payload, testing, packages, and the [application overview (PDF)](docs/guide/digital-wallet-overview.pdf) |
 | `NN-*/plan.md` | Per-split decisions as numbered entries, each with its reasoning |
 | `NN-*/reviews/dod-audit.md` | Per-split Definition-of-Done audit — every item, and the artifact that discharges it |
 

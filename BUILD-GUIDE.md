@@ -18,8 +18,9 @@ The system answers one question, continuously and provably: **whose money is thi
 now?** Everything else exists to get a request to that ledger correctly, exactly once, and
 to tell the user what happened.
 
-Fifteen splits, built in dependency order: the thirteen of v1, then card issuing (14) and
-card network settlement (15), the first two v2 splits. Backend and API only — no mobile or web client.
+Sixteen splits, built in dependency order: the thirteen of v1, then card issuing (14), card
+network settlement (15) and card chargebacks (16), the first three v2 splits. Backend and API
+only — no mobile or web client.
 
 ---
 
@@ -101,8 +102,9 @@ npm run infra:bootstrap
 ```
 
 Creates the LocalStack resources the integration tests assume exist: the `IdempotencyKeys`
-DynamoDB table (with TTL), the `wallet-events` EventBridge bus, the SQS queues, and the S3
-buckets.
+DynamoDB table (with TTL), the `wallet-events` EventBridge bus, the KMS key and S3 bucket for
+KYC documents, the settlement-files bucket, and the two hot-write FIFO queues. Services and
+tests create their other queues and event rules themselves.
 
 This must run *after* compose is healthy and is separate from migrations for a subtle reason
 documented in the script itself: LocalStack answers `PutEvents` against a **nonexistent** bus
@@ -330,7 +332,7 @@ npm install                  # install the workspace
 npm run infra:up             # start Postgres, LocalStack, Redis, OpenSearch (waits for healthy)
 npm run infra:down           # stop the stack
 npm run db:migrate           # apply infra/migrations/*.sql in order
-npm run infra:bootstrap      # create LocalStack resources (DynamoDB, buses, queues, buckets)
+npm run infra:bootstrap      # create LocalStack resources (DynamoDB table, event bus, KMS key, buckets, FIFO queues)
 
 npm run verify               # typecheck + lint + smoke + all tests + coverage audit
 npm test                     # full suite only

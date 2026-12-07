@@ -1,0 +1,1088 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Docker, step by step — Digital Wallet guide</title>
+<link rel="stylesheet" href="assets/guide.css">
+</head>
+<body>
+<header class="site">
+  <a class="brand" href="index.html">Digital Wallet guide</a>
+  <nav>
+    <a href="index.html">Start here</a>
+    <a href="docker.html">Docker</a>
+    <a href="setup.html">Setup &amp; config</a>
+    <a href="api.html">API basics</a>
+    <a href="routes-wallet.html">Wallet routes</a>
+    <a href="routes-operations.html">Cards &amp; ops routes</a>
+    <a href="testing.html">Testing</a>
+    <a href="packages.html">Packages</a>
+    <a href="digital-wallet-overview.pdf">Overview (PDF)</a>
+  </nav>
+</header>
+
+<div class="layout">
+  <aside class="toc">
+    <h2>On this page</h2>
+    <ol>
+      <li><a href="#plain-words">Docker in plain words</a>
+        <ol>
+          <li><a href="#terms">The words you will meet</a></li>
+          <li><a href="#why-real">Why real services, not mocks</a></li>
+        </ol>
+      </li>
+      <li><a href="#install">Install Docker on your Mac</a>
+        <ol>
+          <li><a href="#check-existing">Check what you already have</a></li>
+          <li><a href="#which-mac">Apple silicon or Intel</a></li>
+          <li><a href="#docker-desktop">Install Docker Desktop</a></li>
+          <li><a href="#memory">Give Docker enough memory</a></li>
+          <li><a href="#colima">If you use Colima</a></li>
+          <li><a href="#verify-docker">Check the installation</a></li>
+        </ol>
+      </li>
+      <li><a href="#compose">The project's compose file</a>
+        <ol>
+          <li><a href="#at-a-glance">The four containers</a></li>
+          <li><a href="#diagram">Your Mac and the containers</a></li>
+          <li><a href="#ports">Why the ports are unusual</a></li>
+          <li><a href="#service-detail">Service by service</a></li>
+          <li><a href="#persistence">What survives a restart</a></li>
+        </ol>
+      </li>
+      <li><a href="#up">Bring the stack up</a></li>
+      <li><a href="#check">Check that it works</a>
+        <ol>
+          <li><a href="#ps">Container status</a></li>
+          <li><a href="#logs">Logs</a></li>
+          <li><a href="#psql">Postgres with psql</a></li>
+          <li><a href="#redis-cli">Redis with redis-cli</a></li>
+          <li><a href="#localstack-check">LocalStack with awslocal</a></li>
+          <li><a href="#opensearch-check">OpenSearch with curl</a></li>
+        </ol>
+      </li>
+      <li><a href="#stop-reset">Stop, start, restart and reset</a>
+        <ol>
+          <li><a href="#down-up">Stop and start again</a></li>
+          <li><a href="#restart-one">Restart one container</a></li>
+          <li><a href="#wipe">Wipe all data</a></li>
+          <li><a href="#disk-cleanup">Disk space and safe cleanup</a></li>
+        </ol>
+      </li>
+      <li><a href="#troubleshooting">Troubleshooting</a>
+        <ol>
+          <li><a href="#t-daemon">Docker is not running</a></li>
+          <li><a href="#t-port">Port is already allocated</a></li>
+          <li><a href="#t-137">OpenSearch exits (137)</a></li>
+          <li><a href="#t-unhealthy">A container is not healthy</a></li>
+          <li><a href="#t-localstack">LocalStack resources missing</a></li>
+          <li><a href="#t-clock">Time-based tests fail</a></li>
+          <li><a href="#t-fifo">A queue test fails once</a></li>
+          <li><a href="#t-disk">Disk is full</a></li>
+          <li><a href="#t-pull">Images do not download</a></li>
+        </ol>
+      </li>
+    </ol>
+  </aside>
+
+  <main>
+    <h1>Docker, step by step</h1>
+    <p class="lede">What Docker is, how to install it on a Mac, what each of the project's four
+      containers does, and how to start, check, reset and fix them. No Docker knowledge is
+      assumed.</p>
+
+    <div class="note"><strong>Run commands from the repository root</strong>
+      <p>Every command on this page assumes your terminal is in the repository's root folder, the
+        one that contains <code>package.json</code>. The Docker commands name the compose file by a
+        relative path (<code>infra/compose.yaml</code>), so they only work from there.</p>
+    </div>
+
+    <section id="plain-words">
+      <h2>Docker in plain words</h2>
+      <p>While it runs, the wallet needs four other programs: a database (Postgres), a stand-in for
+        Amazon Web Services (LocalStack), a cache (Redis) and a search engine (OpenSearch). Installing
+        those on a Mac by hand takes time, and every machine ends up slightly different. Docker runs
+        each of them in a sealed box built from a ready-made package. One command starts all four,
+        and one command removes them.</p>
+
+      <section id="terms">
+        <h3>The words you will meet</h3>
+        <table>
+          <thead><tr><th>Word</th><th>What it means</th><th>In this project</th></tr></thead>
+          <tbody>
+            <tr><td>Docker engine</td><td>The background program that runs containers. Containers need a Linux system, so on a Mac the engine runs inside a small Linux virtual machine (a VM: a computer simulated by software). Docker Desktop or Colima creates and manages that VM for you.</td><td>One engine runs all four containers.</td></tr>
+            <tr><td>Image</td><td>A read-only package that holds a program and everything it needs. Its name has two parts, <code>name:tag</code>; the tag is usually a version. Images are downloaded ("pulled") from a registry, normally Docker Hub.</td><td><code>postgres:16-alpine</code>, <code>localstack/localstack:4.14</code>, <code>redis:7-alpine</code>, <code>opensearchproject/opensearch:2</code></td></tr>
+            <tr><td>Container</td><td>A running (or stopped) copy of an image, with its own files and its own network address. You can delete a container and create a fresh one in seconds.</td><td><code>wallet-postgres-1</code>, <code>wallet-localstack-1</code>, <code>wallet-redis-1</code>, <code>wallet-opensearch-1</code></td></tr>
+            <tr><td>Volume</td><td>Storage that Docker keeps outside the container, so the data survives when the container is deleted.</td><td><code>wallet_pgdata</code> (the Postgres data) and <code>wallet_localstack</code></td></tr>
+            <tr><td>Port mapping</td><td>A rule that forwards a network port on your Mac to a port inside a container, written <code>host:container</code>. <code>127.0.0.1:55433:5432</code> means: connections to port 55433 on this Mac go to port 5432 inside the container. The <code>127.0.0.1</code> part means only programs on this Mac can connect.</td><td>55433, 54567, 56380 and 59201</td></tr>
+            <tr><td>Healthcheck</td><td>A small command Docker runs inside the container every few seconds to ask "are you ready?". The answer moves the container's status from <em>starting</em> to <em>healthy</em>, or to <em>unhealthy</em>. Started is not the same as ready: Postgres needs a few seconds after it starts before it accepts connections.</td><td>All four containers have one.</td></tr>
+            <tr><td>Docker Compose</td><td>A tool that reads one YAML file describing several containers and starts, stops or removes them together. You run it as <code>docker compose</code> (two words). The group of containers is called a project.</td><td><code>infra/compose.yaml</code>, project name <code>wallet</code></td></tr>
+            <tr><td>Docker Desktop</td><td>The Mac app that installs the engine, its Linux VM, the <code>docker</code> command and Compose. It adds a whale icon to the menu bar and a settings window.</td><td>The install path this page follows.</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="why-real">
+        <h3>Why real services, not mocks</h3>
+        <p>A mock is fake code that imitates a service inside a test. This project uses no mocks for
+          infrastructure: the integration tests talk to the real containers. The reasons are written
+          down in the repository:</p>
+        <ul>
+          <li><strong>The ledger's safety comes from Postgres itself.</strong> Balanced entries are
+            enforced by the database at COMMIT, and the write path takes row locks in a fixed
+            order (<code>SELECT … FOR UPDATE</code>) under <code>SERIALIZABLE</code> isolation. A mock
+            cannot reproduce those, so a test against a mock would prove nothing. In the README's
+            words, a passing test here "passed against real Postgres isolation semantics, real SQS
+            delivery behavior, and real LocalStack quirks."</li>
+          <li><strong>Real services have quirks that only show up for real.</strong> BUILD-GUIDE lists
+            LocalStack reordering FIFO messages under load, Postgres reporting "tuple concurrently
+            updated" when two migrations race, and a container clock drifting far enough to break
+            time-based checks. LocalStack also accepts events sent to an event bus that does not exist
+            and reports no failure, which is why <code>npm run infra:bootstrap</code> exists. And on
+            LocalStack 3.x a DynamoDB option the idempotency protocol depends on silently does
+            nothing, which is why the image version is pinned.</li>
+          <li><strong>CI runs the same stack.</strong> The GitHub Actions workflow starts the same four
+            containers from the same file. Its own comment explains that a job without them "could
+            only run the unit project and would report green on ~15% of the tests."</li>
+          <li><strong>Containers keep it repeatable.</strong> Everyone gets the same versions, nothing
+            is installed on your Mac itself, and you can delete and recreate the whole stack at any
+            time.</li>
+        </ul>
+        <p class="src">Source: <code>README.md</code>, <code>BUILD-GUIDE.md</code> (sections 6 and 7), <code>.github/workflows/verify.yml</code>, <code>infra/compose.yaml</code>, <code>infra/bootstrap.ts</code></p>
+      </section>
+    </section>
+
+    <section id="install">
+      <h2>Install Docker on your Mac</h2>
+      <p>You need exactly one Docker engine on the Mac. This section installs Docker Desktop, gives it
+        enough memory and checks that it works. If you already use Colima, a free command-line
+        alternative, keep it and read <a href="#colima">If you use Colima</a> instead.</p>
+
+      <section id="check-existing">
+        <h3>Check what you already have</h3>
+        <p>Open the Terminal app and run:</p>
+        <pre><code>docker context ls</code></pre>
+        <p>A Docker "context" is a named connection to an engine. The star marks the one the
+          <code>docker</code> command talks to. Example output from a Mac that uses Colima:</p>
+        <pre class="output"><code>NAME       DESCRIPTION                               DOCKER ENDPOINT                                  ERROR
+colima *   colima                                    unix:///Users/&lt;you&gt;/.colima/default/docker.sock
+default    Current DOCKER_HOST based configuration   unix:///var/run/docker.sock</code></pre>
+        <table>
+          <thead><tr><th>What you see</th><th>What it means</th><th>Next step</th></tr></thead>
+          <tbody>
+            <tr><td><code>desktop-linux *</code></td><td>Docker Desktop is installed and selected.</td><td><a href="#memory">Check its memory</a>, then <a href="#verify-docker">check the installation</a>.</td></tr>
+            <tr><td><code>colima *</code></td><td>Colima is installed and selected.</td><td><a href="#colima">If you use Colima</a>.</td></tr>
+            <tr><td><code>zsh: command not found: docker</code></td><td>No Docker is installed.</td><td><a href="#docker-desktop">Install Docker Desktop</a>.</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="which-mac">
+        <h3>Apple silicon or Intel</h3>
+        <p>Docker Desktop has a separate download for each kind of Mac. Open the Apple menu and choose
+          <strong>About This Mac</strong>: "Chip: Apple M…" means Apple silicon, "Processor: … Intel"
+          means Intel. From the terminal:</p>
+        <pre><code>uname -m</code></pre>
+        <p><code>arm64</code> means Apple silicon; <code>x86_64</code> means Intel.</p>
+        <table>
+          <thead><tr><th></th><th>Apple silicon (M1, M2, M3 and later)</th><th>Intel</th></tr></thead>
+          <tbody>
+            <tr><td>Docker Desktop download</td><td>Docker Desktop for Mac with Apple silicon</td><td>Docker Desktop for Mac with Intel chip</td></tr>
+            <tr><td>Rosetta 2</td><td>Recommended by Docker, because some optional tools still need it: <code>softwareupdate --install-rosetta --agree-to-license</code></td><td>Not used</td></tr>
+            <tr><td><code>docker version</code> shows</td><td><code>darwin/arm64</code> and <code>linux/arm64</code></td><td><code>darwin/amd64</code> and <code>linux/amd64</code></td></tr>
+            <tr><td>This project's images</td><td>All four have native arm64 builds, so nothing runs under emulation.</td><td>Native amd64 builds.</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="docker-desktop">
+        <h3>Install Docker Desktop</h3>
+        <ol class="steps">
+          <li>
+            <h4>Check the requirements</h4>
+            <p>Docker Desktop supports the current macOS release and the two before it, and needs at
+              least 4 GB of RAM. It is free for personal use, education and small businesses; larger
+              companies need a paid Docker subscription, so check Docker's current terms if you use
+              it at work. Colima is a free alternative.</p>
+          </li>
+          <li>
+            <h4>Download it</h4>
+            <p>Open <a href="https://docs.docker.com/desktop/setup/install/mac-install/">Install Docker
+              Desktop on Mac</a> and choose <strong>Docker Desktop for Mac with Apple silicon</strong>
+              or <strong>Docker Desktop for Mac with Intel chip</strong>. You get a file called
+              <code>Docker.dmg</code>.</p>
+          </li>
+          <li>
+            <h4>Install it</h4>
+            <p>Double-click <code>Docker.dmg</code> and drag the Docker icon into the
+              <strong>Applications</strong> folder.</p>
+          </li>
+          <li>
+            <h4>Start it the first time</h4>
+            <p>Open Docker from Applications, or run:</p>
+            <pre><code>open -a Docker</code></pre>
+            <p>Read the Docker Subscription Service Agreement and select <strong>Accept</strong>;
+              Docker Desktop does not run until you accept. Older versions then offer
+              <strong>Use recommended settings (requires password)</strong>: choose it, enter your Mac
+              password and select <strong>Finish</strong>. Signing in to a Docker account is optional
+              and not needed for this project.</p>
+            <p>Success looks like this: a whale icon appears in the menu bar, and the Docker Desktop
+              window reports that the engine is running. The first start can take a minute.</p>
+          </li>
+          <li>
+            <h4>Optional: start it when you log in</h4>
+            <p>Docker Desktop must be running whenever you use this project. To start it
+              automatically, open <strong>Settings</strong> (the gear icon), then
+              <strong>General</strong>, and turn on <strong>Start Docker Desktop when you sign in to
+              your computer</strong>.</p>
+          </li>
+        </ol>
+      </section>
+
+      <section id="memory">
+        <h3>Give Docker enough memory</h3>
+        <p>All four containers share the memory of Docker's Linux VM. README and BUILD-GUIDE both ask
+          for <strong>about 4 GB available to the VM</strong>. The reasons, from the compose file and
+          the test configuration:</p>
+        <ul>
+          <li>OpenSearch is a Java program. The compose file fixes its heap (Java's main memory
+            area) at 512 MB with <code>-Xms512m -Xmx512m</code>, and Java needs more than the heap on
+            top of that.</li>
+          <li>LocalStack runs six AWS service imitations in one container.</li>
+          <li>Postgres allows up to 200 connections, and the test suite opens many of them: by default
+            8 test workers with up to 5 connections each.</li>
+        </ul>
+        <p>When the VM runs out of memory, Linux kills the largest process, usually OpenSearch, and
+          the container stops with exit code 137. BUILD-GUIDE: "The Docker VM needs headroom beyond
+          OpenSearch's 512 MB heap."</p>
+        <ol class="steps">
+          <li>
+            <h4>Open the resource settings</h4>
+            <p>Click the whale icon, choose <strong>Settings</strong>, then <strong>VM
+              resources</strong> (called <strong>Resources</strong> in older versions), then
+              <strong>Advanced</strong>.</p>
+          </li>
+          <li>
+            <h4>Set the memory limit</h4>
+            <p>Set <strong>Memory limit</strong> to at least 4 GB. Docker Desktop's default is half of
+              your Mac's memory, so on a Mac with 8 GB or more the default already meets this. Check
+              it anyway. Memory you give the VM is not available to your Mac apps while Docker runs,
+              so do not set it much higher than you need. If OpenSearch is ever killed (exit code
+              137), raise it, for example to 6 GB.</p>
+          </li>
+          <li>
+            <h4>Apply</h4>
+            <p>Save with the button at the bottom right of the window (labelled <strong>Apply &amp;
+              restart</strong> or <strong>Apply</strong>, depending on the version). Docker restarts
+              its VM, which stops any running containers; start the stack again afterwards with
+              <a href="#up"><code>npm run infra:up</code></a>.</p>
+          </li>
+          <li>
+            <h4>Check it from the terminal</h4>
+            <pre><code>docker info --format '{{.NCPU}} CPUs, {{.MemTotal}} bytes of memory'</code></pre>
+            <p>Example output from a VM set to 4 GB (the kernel keeps a little for itself, so the
+              number is slightly under 4 GiB):</p>
+            <pre class="output"><code>2 CPUs, 4094447616 bytes of memory</code></pre>
+          </li>
+        </ol>
+      </section>
+
+      <section id="colima">
+        <h3>If you use Colima</h3>
+        <p>Colima runs the same Docker engine in a Linux VM, controlled from the command line instead
+          of an app. BUILD-GUIDE's troubleshooting section mentions it, and the CI workflow notes that
+          Docker Desktop and Colima both prepare the VM so OpenSearch can start. Everything on this
+          page works the same with Colima; only starting the engine and changing its resources
+          differ.</p>
+        <p>See its state and resources:</p>
+        <pre><code>colima list</code></pre>
+        <pre class="output"><code>PROFILE    STATUS     ARCH       CPUS    MEMORY    DISK      RUNTIME    ADDRESS
+default    Running    aarch64    2       4GiB      100GiB    docker</code></pre>
+        <table>
+          <thead><tr><th>Task</th><th>Command</th></tr></thead>
+          <tbody>
+            <tr><td>Start the engine (after a reboot, for example)</td><td><code>colima start</code></td></tr>
+            <tr><td>Stop the engine</td><td><code>colima stop</code></td></tr>
+            <tr><td>Restart the VM</td><td><code>colima restart</code></td></tr>
+            <tr><td>Change memory (GiB) or CPUs: stop first, then start with new values</td><td><code>colima stop</code> then <code>colima start --memory 6 --cpu 4</code></td></tr>
+            <tr><td>Make <code>docker</code> talk to Colima</td><td><code>docker context use colima</code></td></tr>
+          </tbody>
+        </table>
+        <p>Colima's defaults are 2 CPUs and 2 GiB of memory, which is below what this project needs:
+          give it at least 4. If you install Docker Desktop as well, quit the engine you are not using
+          so the two VMs do not both hold memory, and switch with <code>docker context use
+          desktop-linux</code> or <code>docker context use colima</code>.</p>
+        <p class="src">Source: <code>BUILD-GUIDE.md</code> (section 7), <code>.github/workflows/verify.yml</code></p>
+      </section>
+
+      <section id="verify-docker">
+        <h3>Check the installation</h3>
+        <ol class="steps">
+          <li>
+            <h4>The client and the engine answer</h4>
+            <pre><code>docker version</code></pre>
+            <p>You must see two sections: <strong>Client</strong> (the <code>docker</code> command on
+              your Mac) and <strong>Server</strong> (the engine in the VM). Example from an Apple
+              silicon Mac (shortened; your version numbers will differ):</p>
+            <pre class="output"><code>Client: Docker Engine - Community
+ Version:           29.6.2
+ OS/Arch:           darwin/arm64
+ Context:           colima
+ …
+
+Server: Docker Engine - Community
+ Engine:
+  Version:          29.5.2
+  OS/Arch:          linux/arm64
+ …</code></pre>
+            <p>With Docker Desktop the context is <code>desktop-linux</code> and the server section
+              starts with <code>Server: Docker Desktop</code> and its version. If the Client section
+              is followed by <code>Cannot connect to the Docker daemon</code>, the engine is not
+              running: see <a href="#t-daemon">Docker is not running</a>.</p>
+          </li>
+          <li>
+            <h4>Compose is available</h4>
+            <pre><code>docker compose version</code></pre>
+            <pre class="output"><code>Docker Compose version 5.3.1</code></pre>
+            <p>Any recent version works; the number on your Mac will differ. The project needs the
+              <code>docker compose</code> plugin (two words). The old standalone
+              <code>docker-compose</code> (version 1) does not have the <code>--wait</code> option that
+              <code>npm run infra:up</code> uses.</p>
+          </li>
+          <li>
+            <h4>A container runs</h4>
+            <pre><code>docker run --rm hello-world</code></pre>
+            <p>This downloads a tiny test image, runs it once, and <code>--rm</code> deletes the
+              container afterwards. Expected output (shortened):</p>
+            <pre class="output"><code>Unable to find image 'hello-world:latest' locally
+latest: Pulling from library/hello-world
+…
+Status: Downloaded newer image for hello-world:latest
+
+Hello from Docker!
+This message shows that your installation appears to be working correctly.
+…</code></pre>
+            <p>On Apple silicon the message includes <code>(arm64v8)</code>; on Intel,
+              <code>(amd64)</code>. Docker is ready.</p>
+          </li>
+        </ol>
+      </section>
+    </section>
+
+    <section id="compose">
+      <h2>The project's compose file</h2>
+      <p><code>infra/compose.yaml</code> describes the four containers. Its first line,
+        <code>name: wallet</code>, names the Compose project. Docker builds every other name from it:
+        containers are <code>wallet-&lt;service&gt;-1</code>, the private network is
+        <code>wallet_default</code>, and the volumes are <code>wallet_pgdata</code> and
+        <code>wallet_localstack</code>.</p>
+      <div class="note"><strong>One stack per Mac, shared by every checkout</strong>
+        <p>Because the project name is fixed, every clone or git worktree of this repository talks to
+          the same four containers and the same data. Running <code>npm run infra:up</code> in a
+          second checkout reuses them instead of starting a second stack. Two test runs at the same
+          time therefore share one database; let one finish before starting the next.</p>
+      </div>
+
+      <section id="at-a-glance">
+        <h3>The four containers</h3>
+        <table>
+          <thead><tr><th>Service name</th><th>Container</th><th>Image</th><th>Your Mac → container</th><th>Stored data</th><th>Used for</th></tr></thead>
+          <tbody>
+            <tr><td><code>postgres</code></td><td><code>wallet-postgres-1</code></td><td><code>postgres:16-alpine</code></td><td><code>127.0.0.1:55433</code> → <code>5432</code></td><td>Volume <code>wallet_pgdata</code></td><td>The main database: the ledger and every other table. The stand-in for Aurora PostgreSQL.</td></tr>
+            <tr><td><code>localstack</code></td><td><code>wallet-localstack-1</code></td><td><code>localstack/localstack:4.14</code></td><td><code>127.0.0.1:54567</code> → <code>4566</code></td><td>Volume <code>wallet_localstack</code> (working files only)</td><td>Local imitations of DynamoDB, SQS, SNS, EventBridge, S3 and KMS.</td></tr>
+            <tr><td><code>redis</code></td><td><code>wallet-redis-1</code></td><td><code>redis:7-alpine</code></td><td><code>127.0.0.1:56380</code> → <code>6379</code></td><td>None declared</td><td>Cache and locks, used most by hot accounts (split 12). The risk, history, KYC, ledger and observability packages use it too.</td></tr>
+            <tr><td><code>opensearch</code></td><td><code>wallet-opensearch-1</code></td><td><code>opensearchproject/opensearch:2</code></td><td><code>127.0.0.1:59201</code> → <code>9200</code></td><td>None</td><td>Transaction history search (split 09).</td></tr>
+          </tbody>
+        </table>
+        <p>The <em>service name</em> is what you type in Compose commands, for example
+          <code>docker compose -f infra/compose.yaml logs postgres</code>. The <em>container name</em>
+          is what plain <code>docker</code> commands use, for example <code>docker exec
+          wallet-postgres-1 …</code>.</p>
+        <p class="src">Source: <code>infra/compose.yaml</code>, <code>README.md</code>, <code>BUILD-GUIDE.md</code> (section 2)</p>
+      </section>
+
+      <section id="diagram">
+        <h3>Your Mac and the containers</h3>
+        <p>Programs on your Mac (the services, the tests, <code>psql</code>, <code>curl</code>) reach
+          each container through its mapped port. The setting in <code>.env</code> that points at each
+          port is shown on the arrow.</p>
+<pre class="diagram"><code>YOUR MAC                                    DOCKER'S LINUX VM  (Compose project "wallet")
+services, tests, psql, curl ...
+  │                                         ┌────────────────────────────────────────────┐
+  │                                         │ wallet-postgres-1      postgres:16-alpine  │
+  ├── 127.0.0.1:55433  DATABASE_URL ───────▶│ listens on 5432                            │
+  │                                         │ data: volume wallet_pgdata                 │
+  │                                         └────────────────────────────────────────────┘
+  │                                         ┌────────────────────────────────────────────┐
+  │                                         │ wallet-localstack-1    localstack 4.14     │
+  ├── 127.0.0.1:54567  AWS_ENDPOINT_URL ───▶│ listens on 4566: DynamoDB, SQS, SNS,       │
+  │                                         │ EventBridge, S3, KMS                       │
+  │                                         └────────────────────────────────────────────┘
+  │                                         ┌────────────────────────────────────────────┐
+  │                                         │ wallet-redis-1         redis:7-alpine      │
+  ├── 127.0.0.1:56380  REDIS_URL ──────────▶│ listens on 6379                            │
+  │                                         │ no named volume                            │
+  │                                         └────────────────────────────────────────────┘
+  │                                         ┌────────────────────────────────────────────┐
+  │                                         │ wallet-opensearch-1    opensearch 2.x      │
+  └── 127.0.0.1:59201  OPENSEARCH_URL ─────▶│ listens on 9200                            │
+                                            │ no volume                                  │
+                                            └────────────────────────────────────────────┘</code></pre>
+        <p class="src">Source: <code>infra/compose.yaml</code>, <code>.env.example</code></p>
+      </section>
+
+      <section id="ports">
+        <h3>Why the ports are unusual</h3>
+        <p>The usual ports are 5432 for Postgres, 4566 for LocalStack, 6379 for Redis and 9200 for
+          OpenSearch. If you already run one of these natively (a Homebrew Postgres, for example),
+          Docker could not take the port and the stack would not start. The project publishes them on
+          deliberately non-default ports instead: 55433, 54567, 56380 and 59201.</p>
+        <p>Every mapping starts with <code>127.0.0.1</code>, so only programs on your own Mac can
+          connect. Nobody else on your network can reach the development database.</p>
+        <p>Inside the containers the standard ports stay in use. That is why the healthchecks call
+          <code>localhost:4566</code> and <code>localhost:9200</code>: they run inside the
+          container.</p>
+        <p class="src">Source: <code>infra/compose.yaml</code>, <code>BUILD-GUIDE.md</code> (section 2), <code>README.md</code></p>
+      </section>
+
+      <section id="service-detail">
+        <h3>Service by service</h3>
+
+        <h4><code>postgres</code></h4>
+        <dl class="meta">
+          <dt>Image</dt><dd><code>postgres:16-alpine</code>: Postgres 16 on Alpine, a very small Linux. The tag follows the newest 16.x release.</dd>
+          <dt>Command</dt><dd><code>postgres -c max_connections=200 -c fsync=on</code>. <code>max_connections=200</code> raises Postgres's default limit of 100 connections; the test suite's budget stays well under it (8 workers × 5 connections by default, 4 × 5 in CI). <code>fsync=on</code> keeps Postgres's crash-safe disk writes on.</dd>
+          <dt>Environment</dt><dd><code>POSTGRES_USER: wallet</code> and <code>POSTGRES_DB: wallet</code> create the user and the database the first time the volume is empty. <code>POSTGRES_PASSWORD</code> sets that user's password: a dev-only value from the compose file (the same one appears in <code>DATABASE_URL</code> in <code>.env.example</code>); replace it anywhere shared.</dd>
+          <dt>Port</dt><dd><code>127.0.0.1:55433</code> on your Mac → <code>5432</code> in the container.</dd>
+          <dt>Volume</dt><dd><code>pgdata</code> (shown by Docker as <code>wallet_pgdata</code>) mounted at <code>/var/lib/postgresql/data</code>, where Postgres keeps its files.</dd>
+          <dt>Healthcheck</dt><dd><code>pg_isready -U wallet -d wallet</code> every 2 s; unhealthy after 30 failures; a 5 s start period during which failures do not count.</dd>
+        </dl>
+        <p>Why the start period: on the very first boot the image starts a temporary server to create
+          the database, then restarts it. <code>pg_isready</code> can answer "ready" from the temporary
+          server, so without the grace window <code>--wait</code> could report healthy just before the
+          restart, and the next command (the migrations) would fail with "connection refused".</p>
+
+        <h4><code>localstack</code></h4>
+        <dl class="meta">
+          <dt>Image</dt><dd><code>localstack/localstack:4.14</code>, pinned on purpose. 4.14 is the last tag that runs without a LocalStack auth token (later releases use calendar-version tags that need one). It must be 4.0 or newer: on 3.x, the DynamoDB option <code>ReturnValuesOnConditionCheckFailure</code>, which the idempotency claim relies on, silently does nothing. Do not change this tag casually.</dd>
+          <dt>Environment</dt><dd><code>SERVICES: "dynamodb,sqs,sns,events,s3,kms"</code> starts only these AWS imitations (<code>events</code> is EventBridge). <code>DEBUG: "0"</code> keeps the logs quiet.</dd>
+          <dt>Port</dt><dd><code>127.0.0.1:54567</code> → <code>4566</code>, LocalStack's single port for every service. The app reaches it through <code>AWS_ENDPOINT_URL</code>.</dd>
+          <dt>Volume</dt><dd><code>localstack</code> (shown as <code>wallet_localstack</code>) mounted at <code>/var/lib/localstack</code>: LocalStack's working files (cache, logs, temporary files). The AWS resources themselves are kept in memory; see <a href="#persistence">What survives a restart</a>.</dd>
+          <dt>Healthcheck</dt><dd>Calls LocalStack's own health page and requires both <code>dynamodb</code> and <code>events</code> to report <code>available</code> or <code>running</code>; every 3 s, 40 retries, 5 s start period.</dd>
+        </dl>
+        <p>Why both words: LocalStack reports a service as <code>available</code> only until something
+          first uses it, and as <code>running</code> from then on. Checking for
+          <code>available</code> alone would turn the container unhealthy for good after the first
+          test. Why <code>events</code> too: the outbox publisher depends on EventBridge, so the stack
+          is not ready until it is. SNS is started, but no package uses it today; the config package
+          only provides a client for it.</p>
+
+        <h4><code>redis</code></h4>
+        <dl class="meta">
+          <dt>Image</dt><dd><code>redis:7-alpine</code>; follows the newest 7.x release.</dd>
+          <dt>Port</dt><dd><code>127.0.0.1:56380</code> → <code>6379</code>. The app reaches it through <code>REDIS_URL</code>.</dd>
+          <dt>Volume</dt><dd>None in the compose file. The image creates an unnamed volume for <code>/data</code>. When <code>npm run infra:down</code> removes the container, the next one starts with a new, empty volume. Treat Redis data as disposable; it is a cache.</dd>
+          <dt>Healthcheck</dt><dd><code>redis-cli ping</code> every 2 s, 20 retries.</dd>
+        </dl>
+
+        <h4><code>opensearch</code></h4>
+        <dl class="meta">
+          <dt>Image</dt><dd><code>opensearchproject/opensearch:2</code>; follows the newest 2.x release.</dd>
+          <dt>Environment</dt><dd><code>discovery.type: single-node</code> runs a one-machine cluster. <code>DISABLE_SECURITY_PLUGIN: "true"</code> serves plain HTTP with no login, which is acceptable only on your own machine. <code>OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"</code> fixes the Java heap at 512 MB.</dd>
+          <dt>Port</dt><dd><code>127.0.0.1:59201</code> → <code>9200</code>. The app reaches it through <code>OPENSEARCH_URL</code>.</dd>
+          <dt>Volume</dt><dd>None. The search indices live inside the container and disappear when the container is removed. The read-side services recreate the indices they need when they start.</dd>
+          <dt>Healthcheck</dt><dd>Requests the cluster health and accepts status <code>green</code> or <code>yellow</code>; every 5 s, 40 retries. Yellow is normal on a single machine: replica copies have nowhere to go.</dd>
+        </dl>
+        <p>OpenSearch wants the Linux kernel setting <code>vm.max_map_count</code> at 262144. CI
+          raises it with a <code>sysctl</code> step because its Ubuntu runner starts lower (the
+          workflow's own comment adds that single-node mode may make the step redundant). Docker
+          Desktop and Colima already raise it, so there is nothing to do on a Mac.</p>
+        <p class="src">Source: <code>infra/compose.yaml</code> (including its comments), <code>vitest.config.ts</code>, <code>.github/workflows/verify.yml</code>, <code>packages/config/src/aws.ts</code></p>
+      </section>
+
+      <section id="persistence">
+        <h3>What survives a restart</h3>
+        <p>Not everything is kept when containers are removed. This matters because
+          <code>npm run infra:down</code> removes the containers.</p>
+        <table>
+          <thead><tr><th>Data</th><th>Where it lives</th><th>After <code>infra:down</code> then <code>infra:up</code></th><th>After <code>down -v</code></th></tr></thead>
+          <tbody>
+            <tr><td>Postgres: tables, the migration record, test leftovers</td><td>Volume <code>wallet_pgdata</code></td><td>Kept</td><td>Deleted</td></tr>
+            <tr><td>LocalStack: the DynamoDB table, event bus, queues, buckets and KMS key</td><td>LocalStack's memory</td><td>Gone: run <code>npm run infra:bootstrap</code> again</td><td>Gone</td></tr>
+            <tr><td>LocalStack working files</td><td>Volume <code>wallet_localstack</code></td><td>Kept</td><td>Deleted</td></tr>
+            <tr><td>Redis keys</td><td>Unnamed volume made by the image</td><td>Gone (the new container gets a new, empty volume)</td><td>Gone</td></tr>
+            <tr><td>OpenSearch indices</td><td>Inside the container</td><td>Gone</td><td>Gone</td></tr>
+          </tbody>
+        </table>
+        <p>A Docker restart or a Mac reboot is different: it stops the containers but does not
+          remove them, and <code>npm run infra:up</code> starts the same containers again. Their files
+          are still there, so Postgres and OpenSearch keep their data. LocalStack's memory is not
+          kept, so its resources are gone in that case too.</p>
+        <div class="warn"><strong>LocalStack forgets on every restart</strong>
+          <p>The compose file does not turn on LocalStack persistence, and the health page reports the
+            community edition. So whenever the LocalStack container stops (<code>infra:down</code>, a
+            Docker restart, a Mac reboot, a memory change in Docker's settings), its tables, queues,
+            buckets and keys are gone. Run <code>npm run infra:bootstrap</code> after starting the
+            stack again. It is safe to run as often as you like.</p>
+        </div>
+        <p class="src">Source: <code>infra/compose.yaml</code>, image metadata (<code>docker image inspect</code>), LocalStack's <code>/_localstack/health</code> response</p>
+      </section>
+    </section>
+
+    <section id="up">
+      <h2>Bring the stack up</h2>
+      <p>Make sure Docker is running, then run this from the repository root:</p>
+      <pre><code>npm run infra:up</code></pre>
+      <p>npm looks up <code>infra:up</code> in <code>package.json</code> and runs this shell
+        command:</p>
+      <pre class="output"><code>{ [ -f .env ] || cp .env.example .env; } &amp;&amp; docker compose -f infra/compose.yaml up -d --wait</code></pre>
+      <table>
+        <thead><tr><th>Part</th><th>What it does</th></tr></thead>
+        <tbody>
+          <tr><td><code>[ -f .env ]</code></td><td>Tests whether a file named <code>.env</code> exists in the current folder.</td></tr>
+          <tr><td><code>|| cp .env.example .env</code></td><td>Runs only if the test failed: copies the template <code>.env.example</code> to <code>.env</code>. An existing <code>.env</code> is never touched, so your own edits are safe. (<code>||</code> means "if the previous command failed".)</td></tr>
+          <tr><td><code>{ …; }</code></td><td>Groups the test and the copy, so the next part depends on the pair.</td></tr>
+          <tr><td><code>&amp;&amp;</code></td><td>Runs the next command only if the previous one succeeded.</td></tr>
+          <tr><td><code>docker compose -f infra/compose.yaml</code></td><td>Runs Compose with this project's file. <code>-f</code> names the file because it is not in the default location.</td></tr>
+          <tr><td><code>up</code></td><td>Creates whatever is missing (network, volumes, containers) and starts it. A container that is already running with the same definition is left alone; one whose definition changed is recreated.</td></tr>
+          <tr><td><code>-d</code></td><td>Detached: runs the containers in the background and gives your terminal back. Without it, Compose would stream all four logs until you press <kbd>Ctrl</kbd>+<kbd>C</kbd>.</td></tr>
+          <tr><td><code>--wait</code></td><td>Does not return until every container is running <em>and</em> its healthcheck reports <em>healthy</em>. If a container turns unhealthy or exits, the command fails with an error instead.</td></tr>
+        </tbody>
+      </table>
+      <p><strong>What "healthy" means.</strong> Each container starts in the state "health:
+        starting". Docker runs its healthcheck every few seconds; the first success makes it
+        <em>healthy</em>. If the check fails the configured number of times in a row (after the start
+        period), the container becomes <em>unhealthy</em>. So when <code>infra:up</code> returns
+        without an error, Postgres accepts connections, LocalStack serves DynamoDB and EventBridge,
+        Redis answers, and OpenSearch reports a green or yellow cluster.</p>
+      <p>Expected output on the first run, in outline. The exact layout, and the timings some
+        versions print on the right, vary between Compose versions; the first run also shows the
+        four images being pulled.</p>
+      <pre class="output"><code>&gt; infra:up
+&gt; { [ -f .env ] || cp .env.example .env; } &amp;&amp; docker compose -f infra/compose.yaml up -d --wait
+
+[+] Running 7/7
+ ✔ Network wallet_default          Created
+ ✔ Volume "wallet_pgdata"          Created
+ ✔ Volume "wallet_localstack"      Created
+ ✔ Container wallet-redis-1        Healthy
+ ✔ Container wallet-postgres-1     Healthy
+ ✔ Container wallet-localstack-1   Healthy
+ ✔ Container wallet-opensearch-1   Healthy</code></pre>
+      <p>What matters is that all four containers end as <strong>Healthy</strong> and the prompt
+        comes back without an error. To be certain, print the exit status straight afterwards;
+        <code>0</code> means success:</p>
+      <pre><code>echo $?</code></pre>
+      <p><strong>How long it takes.</strong> The first run downloads the images, about 4.3 GB once
+        unpacked (measured on an Apple silicon Mac: OpenSearch 2 GB, LocalStack 1.8 GB, Postgres
+        412 MB, Redis 59 MB), so it depends on your connection. Later runs reuse the downloaded
+        images and wait only for the containers to boot; OpenSearch and LocalStack are the slowest.
+        The healthchecks set how long Docker keeps trying before it declares a container unhealthy:
+        about 1 minute for Postgres (30 × 2 s plus 5 s), 40 seconds for Redis, 2 minutes for
+        LocalStack (40 × 3 s plus 5 s) and 3 minutes 20 seconds for OpenSearch (40 × 5 s).</p>
+      <p><strong>It is safe to repeat.</strong> When the stack is already up,
+        <code>npm run infra:up</code> simply confirms that every container is healthy.</p>
+      <div class="tip"><strong>Next</strong>
+        <p>A running stack is empty. The first time, and after every reset, create the database
+          schema and the LocalStack resources: <code>npm run db:migrate</code>, then
+          <code>npm run infra:bootstrap</code>. <a href="setup.html">Setup &amp; config</a> explains
+          both.</p>
+      </div>
+      <p class="src">Source: <code>package.json</code> (<code>infra:up</code>), <code>infra/compose.yaml</code>, <code>BUILD-GUIDE.md</code> (section 2)</p>
+    </section>
+
+    <section id="check">
+      <h2>Check that it works</h2>
+
+      <section id="ps">
+        <h3>Container status</h3>
+        <pre><code>docker compose -f infra/compose.yaml ps</code></pre>
+        <p>Real output from a healthy stack:</p>
+        <pre class="output"><code>NAME                  IMAGE                            COMMAND                  SERVICE      CREATED        STATUS                  PORTS
+wallet-localstack-1   localstack/localstack:4.14       "docker-entrypoint.sh"   localstack   41 hours ago   Up 41 hours (healthy)   4510-4559/tcp, 5678/tcp, 127.0.0.1:54567-&gt;4566/tcp
+wallet-opensearch-1   opensearchproject/opensearch:2   "./opensearch-docker…"   opensearch   41 hours ago   Up 41 hours (healthy)   9300/tcp, 9600/tcp, 9650/tcp, 127.0.0.1:59201-&gt;9200/tcp
+wallet-postgres-1     postgres:16-alpine               "docker-entrypoint.s…"   postgres     41 hours ago   Up 41 hours (healthy)   127.0.0.1:55433-&gt;5432/tcp
+wallet-redis-1        redis:7-alpine                   "docker-entrypoint.s…"   redis        41 hours ago   Up 41 hours (healthy)   127.0.0.1:56380-&gt;6379/tcp</code></pre>
+        <table>
+          <thead><tr><th>Column</th><th>How to read it</th></tr></thead>
+          <tbody>
+            <tr><td>NAME</td><td>The container name: project, service and a number.</td></tr>
+            <tr><td>IMAGE</td><td>The image it was created from.</td></tr>
+            <tr><td>COMMAND</td><td>The program the container runs (shortened).</td></tr>
+            <tr><td>SERVICE</td><td>The name from the compose file; use it in <code>docker compose</code> commands.</td></tr>
+            <tr><td>CREATED</td><td>When the container was created. It resets when the container is recreated.</td></tr>
+            <tr><td>STATUS</td><td><code>Up … (healthy)</code> is what you want. <code>(health: starting)</code> means wait. <code>(unhealthy)</code> means the healthcheck keeps failing. <code>Exited (137)</code> means it stopped; see <a href="#troubleshooting">Troubleshooting</a>.</td></tr>
+            <tr><td>PORTS</td><td><code>127.0.0.1:55433-&gt;5432/tcp</code> is a mapping: your Mac's port on the left, the container's on the right. Ports listed without an arrow (such as <code>9300/tcp</code>) are open only inside Docker.</td></tr>
+          </tbody>
+        </table>
+        <p>By default <code>ps</code> lists only running containers. Add <code>-a</code> to include
+          stopped ones, which is how you see an exit code:</p>
+        <pre><code>docker compose -f infra/compose.yaml ps -a</code></pre>
+      </section>
+
+      <section id="logs">
+        <h3>Logs</h3>
+        <p>Each container's output is kept by Docker. The last 50 lines from Postgres:</p>
+        <pre><code>docker compose -f infra/compose.yaml logs --tail=50 postgres</code></pre>
+        <p>Follow OpenSearch live (new lines appear as they are written):</p>
+        <pre><code>docker compose -f infra/compose.yaml logs -f opensearch</code></pre>
+        <p>Press <kbd>Ctrl</kbd>+<kbd>C</kbd> to stop following. That stops only the log viewer, not
+          the container. The last 100 lines of every container, which is what CI prints when a run
+          fails:</p>
+        <pre><code>docker compose -f infra/compose.yaml logs --tail=100</code></pre>
+        <p class="src">Source: <code>.github/workflows/verify.yml</code> (the "Container logs on failure" step)</p>
+      </section>
+
+      <section id="psql">
+        <h3>Postgres with psql</h3>
+        <p><code>psql</code> is Postgres's command-line client. It is already inside the container,
+          so you install nothing. Open an interactive session:</p>
+        <pre><code>docker compose -f infra/compose.yaml exec postgres psql -U wallet -d wallet</code></pre>
+        <p><code>exec</code> runs a command inside the running <code>postgres</code> container.
+          <code>-U wallet</code> is the user and <code>-d wallet</code> the database, both set in the
+          compose file and in <code>DATABASE_URL</code>. Inside the container psql connects through a
+          local socket, which the Postgres image trusts, so it does not ask for a password. Expected
+          output:</p>
+        <pre class="output"><code>psql (16.16)
+Type "help" for help.
+
+wallet=#</code></pre>
+        <p>Type these at the <code>wallet=#</code> prompt:</p>
+        <table>
+          <thead><tr><th>Type</th><th>What it shows</th></tr></thead>
+          <tbody>
+            <tr><td><code>\dn</code></td><td>Schemas: <code>public</code> (the application's tables) and <code>audit</code> (created by migration 0016). Schemas named <code>test_</code> plus 8 hex characters are left over from an interrupted test run; each integration suite works in its own and drops it when it finishes.</td></tr>
+            <tr><td><code>\dt</code></td><td>The tables in <code>public</code>.</td></tr>
+            <tr><td><code>\du</code></td><td>Database roles: <code>wallet</code> plus the roles migration 0003 creates (<code>app_rw</code>, <code>read_side_ro</code>, <code>notifier_rw</code>, <code>wallet_audit_reader</code>, <code>wallet_ops</code>, <code>wallet_recon</code>).</td></tr>
+            <tr><td><code>SELECT count(*) FROM schema_migrations;</code></td><td>How many migrations are applied: 34 after <code>npm run db:migrate</code>.</td></tr>
+            <tr><td><code>SELECT version, applied_at FROM schema_migrations ORDER BY version DESC LIMIT 3;</code></td><td>The three most recent migrations and when they ran.</td></tr>
+            <tr><td><code>\q</code></td><td>Quit psql.</td></tr>
+          </tbody>
+        </table>
+        <p>For a single query without the interactive prompt, BUILD-GUIDE uses the container name
+          directly:</p>
+        <pre><code>docker exec wallet-postgres-1 psql -U wallet -d wallet -c "SELECT count(*) FROM schema_migrations"</code></pre>
+        <pre class="output"><code> count
+-------
+    34
+(1 row)</code></pre>
+        <p>Before the first <code>npm run db:migrate</code> you get <code>ERROR:  relation
+          "schema_migrations" does not exist</code> instead.</p>
+        <div class="warn"><strong>This is the shared development database</strong>
+          <p>The test suite uses the same Postgres server. Read freely, but do not change data in
+            <code>public</code> by hand unless you intend to <a href="#wipe">reset</a> afterwards.</p>
+        </div>
+        <p>Desktop tools such as TablePlus or pgAdmin can connect too: host <code>127.0.0.1</code>,
+          port <code>55433</code>, user <code>wallet</code>, database <code>wallet</code>, and the
+          password from <code>DATABASE_URL</code> in your <code>.env</code>. Connections from your Mac
+          do need the password, because only connections from inside the container are trusted.</p>
+        <p class="src">Source: <code>infra/compose.yaml</code>, <code>.env.example</code>, <code>BUILD-GUIDE.md</code> (section 3), <code>infra/migrations/0003_roles_grants.sql</code>, <code>infra/migrations/0016_support_ops.sql</code>, <code>packages/test-support/src/use-test-schema.ts</code></p>
+      </section>
+
+      <section id="redis-cli">
+        <h3>Redis with redis-cli</h3>
+        <p>A one-off check:</p>
+        <pre><code>docker compose -f infra/compose.yaml exec redis redis-cli ping</code></pre>
+        <pre class="output"><code>PONG</code></pre>
+        <p>An interactive session (the prompt shows the port inside the container,
+          <code>6379</code>):</p>
+        <pre><code>docker compose -f infra/compose.yaml exec redis redis-cli</code></pre>
+        <table>
+          <thead><tr><th>Type</th><th>What it does</th></tr></thead>
+          <tbody>
+            <tr><td><code>PING</code></td><td>Answers <code>PONG</code>.</td></tr>
+            <tr><td><code>DBSIZE</code></td><td>The number of keys.</td></tr>
+            <tr><td><code>SCAN 0 COUNT 20</code></td><td>Lists some key names, a page at a time, without blocking the server.</td></tr>
+            <tr><td><code>QUIT</code></td><td>Leaves redis-cli.</td></tr>
+          </tbody>
+        </table>
+        <p class="src">Source: <code>infra/compose.yaml</code></p>
+      </section>
+
+      <section id="localstack-check">
+        <h3>LocalStack with awslocal</h3>
+        <p>LocalStack's health page lists each AWS imitation and its state:</p>
+        <pre><code>curl -s http://127.0.0.1:54567/_localstack/health</code></pre>
+        <p>Real output, shortened (services left out of <code>SERVICES</code> show
+          <code>disabled</code>):</p>
+        <pre class="output"><code>{"services": {… "dynamodb": "running", … "events": "running", … "kms": "running", … "s3": "running", … "sns": "available", "sqs": "running", …}, "edition": "community", "version": "4.14.0"}</code></pre>
+        <p>To list resources, use <code>awslocal</code>. The LocalStack image already contains the
+          AWS command-line tool and <code>awslocal</code>, a wrapper that points it at LocalStack, so
+          you need nothing on your Mac: no AWS CLI, no AWS account and no credentials. (The project
+          itself never uses an AWS CLI; these commands are only for looking around.)</p>
+        <table>
+          <thead><tr><th>To see</th><th>Run</th></tr></thead>
+          <tbody>
+            <tr><td>DynamoDB tables</td><td><code>docker compose -f infra/compose.yaml exec localstack awslocal dynamodb list-tables</code></td></tr>
+            <tr><td>EventBridge buses</td><td><code>docker compose -f infra/compose.yaml exec localstack awslocal events list-event-buses --query 'EventBuses[].Name' --output text</code></td></tr>
+            <tr><td>SQS queues</td><td><code>docker compose -f infra/compose.yaml exec localstack awslocal sqs list-queues</code></td></tr>
+            <tr><td>S3 buckets</td><td><code>docker compose -f infra/compose.yaml exec localstack awslocal s3 ls</code></td></tr>
+            <tr><td>KMS key aliases</td><td><code>docker compose -f infra/compose.yaml exec localstack awslocal kms list-aliases</code></td></tr>
+          </tbody>
+        </table>
+        <p>Right after <code>npm run infra:bootstrap</code>, the table list looks like this:</p>
+        <pre class="output"><code>{
+    "TableNames": [
+        "IdempotencyKeys"
+    ]
+}</code></pre>
+        <p>And the buses (tab-separated):</p>
+        <pre class="output"><code>default	wallet-events</code></pre>
+        <p>What else to expect:</p>
+        <ul>
+          <li><strong>Buckets:</strong> <code>wallet-kyc-documents</code> and
+            <code>wallet-settlement-files</code> come from the bootstrap. <code>wallet-statements</code>
+            and <code>wallet-support-audit-export</code> appear once the services that own them have
+            started (or the tests have run).</li>
+          <li><strong>Queues:</strong> <code>wallet-hot-writes.fifo</code> and
+            <code>wallet-hot-writes-dlq.fifo</code> come from the bootstrap. The URLs say port
+            <code>4566</code>, LocalStack's port inside the container; from your Mac the same server is
+            on 54567.</li>
+          <li><strong>Test copies:</strong> after a test run you also see many tables, buses and queues
+            whose names end in <code>-test</code> plus 8 hex characters (or <code>_test_</code> plus
+            32 for tables). Each test worker uses its own copies so parallel tests do not collide.</li>
+          <li><strong>KMS:</strong> the bootstrap creates the KYC encryption key and an alias for
+            it; the alias name comes from <code>KYC_KMS_KEY_ALIAS</code>.</li>
+        </ul>
+        <p>If the table or the <code>wallet-events</code> bus is missing, LocalStack has restarted
+          since the last bootstrap: run <code>npm run infra:bootstrap</code>.</p>
+        <p class="src">Source: <code>infra/compose.yaml</code>, <code>infra/bootstrap.ts</code>, <code>packages/hot-accounts/src/bootstrap.ts</code>, <code>packages/kyc/src/bootstrap.ts</code>, <code>packages/test-support/src/dynamo.ts</code>, the LocalStack image's build history</p>
+      </section>
+
+      <section id="opensearch-check">
+        <h3>OpenSearch with curl</h3>
+        <p>OpenSearch speaks plain HTTP, so <code>curl</code> (built into macOS) is enough. Keep the
+          single quotes around URLs that contain <code>?</code>: zsh, the default Mac shell, would
+          otherwise treat <code>?</code> as a file-name pattern and stop with "no matches
+          found".</p>
+        <pre><code>curl -s 'http://127.0.0.1:59201/_cluster/health?pretty'</code></pre>
+        <p>Real output, shortened:</p>
+        <pre class="output"><code>{
+  "cluster_name" : "docker-cluster",
+  "status" : "green",
+  "timed_out" : false,
+  "number_of_nodes" : 1,
+  …
+}</code></pre>
+        <p><code>green</code> or <code>yellow</code> is fine; <code>red</code> means some data is
+          unavailable. The version banner:</p>
+        <pre><code>curl -s http://127.0.0.1:59201</code></pre>
+        <pre class="output"><code>{
+  "cluster_name" : "docker-cluster",
+  "version" : {
+    "distribution" : "opensearch",
+    "number" : "2.19.8",
+    …
+  },
+  "tagline" : "The OpenSearch Project: https://opensearch.org/"
+}</code></pre>
+        <p>The indices (one per month):</p>
+        <pre><code>curl -s 'http://127.0.0.1:59201/_cat/indices?v'</code></pre>
+        <p>The history indices are named <code>wallet_txn-v1-</code> plus year and month, for
+          example <code>wallet_txn-v1-2026.12</code>, and are reached through the aliases
+          <code>wallet_txn_read</code> and <code>wallet_txn_write</code>
+          (<code>curl -s 'http://127.0.0.1:59201/_cat/aliases?v'</code>). The read-api and
+          read-indexer services create the current and the next month's index when they start, and
+          so do the history tests. Indices whose names start with a dot or with
+          <code>top_queries</code> belong to OpenSearch itself.</p>
+        <p class="src">Source: <code>infra/compose.yaml</code>, <code>packages/history/src/mapping.ts</code>, <code>packages/history/src/bootstrap.ts</code>, <code>services/read-api/src/main.ts</code>, <code>services/read-indexer/src/main.ts</code></p>
+      </section>
+    </section>
+
+    <section id="stop-reset">
+      <h2>Stop, start, restart and reset</h2>
+
+      <section id="down-up">
+        <h3>Stop and start again</h3>
+        <pre><code>npm run infra:down</code></pre>
+        <p>This runs <code>docker compose -f infra/compose.yaml down</code>: it stops and
+          <em>removes</em> the four containers and the network. It keeps the named volumes, so your
+          Postgres data survives. Expected output, in outline (the layout varies between Compose
+          versions):</p>
+        <pre class="output"><code>[+] Running 5/5
+ ✔ Container wallet-opensearch-1  Removed
+ ✔ Container wallet-redis-1       Removed
+ ✔ Container wallet-localstack-1  Removed
+ ✔ Container wallet-postgres-1    Removed
+ ✔ Network wallet_default         Removed</code></pre>
+        <p>To start again:</p>
+        <pre><code>npm run infra:up
+npm run infra:bootstrap</code></pre>
+        <p>The bootstrap is needed because LocalStack came back empty. <code>npm run db:migrate</code>
+          is not needed (Postgres kept its data), but running it is harmless: it skips every
+          migration that is already applied.</p>
+        <p>The compose file sets no restart policy, so containers do not start by themselves after
+          Docker or your Mac restarts. They stay stopped until you run <code>npm run infra:up</code>
+          again.</p>
+        <div class="tip"><strong>A daily routine</strong>
+          <p>Start Docker (open Docker Desktop, or <code>colima start</code>), then run
+            <code>npm run infra:up</code> and <code>npm run infra:bootstrap</code>. Both are quick
+            when there is nothing to do. When you finish for the day you can leave the stack running
+            or run <code>npm run infra:down</code> to free memory.</p>
+        </div>
+        <p class="src">Source: <code>package.json</code> (<code>infra:down</code>), <code>infra/compose.yaml</code>, <code>packages/db/src/migrate.ts</code></p>
+      </section>
+
+      <section id="restart-one">
+        <h3>Restart one container</h3>
+        <p>Restart OpenSearch only (the same container is stopped and started, so it keeps its
+          files):</p>
+        <pre><code>docker compose -f infra/compose.yaml restart opensearch</code></pre>
+        <p><code>restart</code> does not wait for the container to become healthy. To start a
+          service and wait until it is healthy, use <code>up</code> with the service name:</p>
+        <pre><code>docker compose -f infra/compose.yaml up -d --wait opensearch</code></pre>
+        <p>To replace a container with a brand-new one, add <code>--force-recreate</code>. For
+          OpenSearch that discards its indices, because it has no volume. Postgres and Redis keep
+          their data: Compose attaches their volumes to the new container.</p>
+        <pre><code>docker compose -f infra/compose.yaml up -d --wait --force-recreate opensearch</code></pre>
+        <p>After restarting or recreating <code>localstack</code>, run <code>npm run
+          infra:bootstrap</code>.</p>
+      </section>
+
+      <section id="wipe">
+        <h3>Wipe all data</h3>
+        <div class="warn"><strong>This deletes the database</strong>
+          <p><code>-v</code> also removes the volumes: every table, every row, the migration record
+            and the LocalStack working files. There is no undo.</p>
+        </div>
+        <pre><code>docker compose -f infra/compose.yaml down -v</code></pre>
+        <p>Expected output: the same lines as <code>infra:down</code>, plus:</p>
+        <pre class="output"><code> ✔ Volume wallet_pgdata           Removed
+ ✔ Volume wallet_localstack       Removed</code></pre>
+        <p>Then build everything again:</p>
+        <pre><code>npm run infra:up
+npm run db:migrate
+npm run infra:bootstrap</code></pre>
+        <p>For a reset that also covers <code>.env</code> and <code>node_modules</code>, see
+          <a href="setup.html">Setup &amp; config</a>.</p>
+      </section>
+
+      <section id="disk-cleanup">
+        <h3>Disk space and safe cleanup</h3>
+        <p>Images, containers and volumes live on the VM's virtual disk, not directly on your Mac's
+          disk. See how much space they use:</p>
+        <pre><code>docker system df</code></pre>
+        <p>Example output from a Mac that also hosts other projects:</p>
+        <pre class="output"><code>TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE
+Images          28        13        33.9GB    14.31GB (42%)
+Containers      17        11        117.9MB   282.6kB (0%)
+Local Volumes   200       12        13.38GB   10.08GB (75%)
+Build Cache     48        0         13GB      2.961GB</code></pre>
+        <p>RECLAIMABLE is what cleanup could free. Add <code>-v</code> (<code>docker system df
+          -v</code>) for a per-item list. Every prune command below asks for confirmation before it
+          deletes anything.</p>
+        <table>
+          <thead><tr><th>Command</th><th>Removes</th><th>Safe for this project?</th></tr></thead>
+          <tbody>
+            <tr><td><code>docker image prune</code></td><td>Dangling images: untagged leftovers of old downloads</td><td>Yes</td></tr>
+            <tr><td><code>docker builder prune</code></td><td>Build cache</td><td>Yes; this project builds no images</td></tr>
+            <tr><td><code>docker volume prune</code></td><td>Unused <em>unnamed</em> volumes, such as the Redis volumes left behind by removed containers</td><td>Yes. Named volumes such as <code>wallet_pgdata</code> are kept unless you add <code>--all</code>.</td></tr>
+            <tr><td><code>docker container prune</code></td><td>All stopped containers</td><td>Yes while the stack is running. If you stopped it with <code>docker compose stop</code>, its containers go too (volumes stay).</td></tr>
+            <tr><td><code>docker image prune -a</code></td><td>Every image no container uses</td><td>Works, but other projects' images are deleted and download again later.</td></tr>
+            <tr><td><code>docker volume prune --all</code> or <code>docker system prune -a --volumes</code></td><td>Everything unused, named volumes included</td><td><strong>No.</strong> If the wallet stack is down at that moment, <code>wallet_pgdata</code> counts as unused and is deleted.</td></tr>
+          </tbody>
+        </table>
+        <p>To see how full the VM's disk is, ask any running container (the Postgres one is
+          convenient):</p>
+        <pre><code>docker compose -f infra/compose.yaml exec postgres df -h /</code></pre>
+        <pre class="output"><code>Filesystem                Size      Used Available Use% Mounted on
+overlay                  97.9G     46.2G     46.7G  50% /</code></pre>
+      </section>
+    </section>
+
+    <section id="troubleshooting">
+      <h2>Troubleshooting</h2>
+      <p>Each problem shows what you see, how to confirm the cause and how to fix it. The first
+        four are general Docker problems; the rest come from BUILD-GUIDE's troubleshooting section,
+        which was written from real failures in this repository.</p>
+
+      <section id="t-daemon">
+        <h3>Docker is not running</h3>
+        <p><strong>You see:</strong></p>
+        <pre class="output"><code>Cannot connect to the Docker daemon at unix:///…/docker.sock. Is the docker daemon running?</code></pre>
+        <p><strong>Confirm:</strong> <code>docker info</code> fails with the same message, and
+          <code>docker context ls</code> shows which engine the <code>docker</code> command expects.</p>
+        <p><strong>Fix:</strong> start the engine, then wait until it answers. With Docker
+          Desktop:</p>
+        <pre><code>open -a Docker</code></pre>
+        <p>With Colima:</p>
+        <pre><code>colima start</code></pre>
+        <p>Wait until the engine is ready (this loop checks every 2 seconds):</p>
+        <pre><code>until docker info &gt;/dev/null 2&gt;&amp;1; do sleep 2; done; echo "Docker is ready"</code></pre>
+        <p>If the engine is running but the starred context is the other one, switch:
+          <code>docker context use desktop-linux</code> or <code>docker context use colima</code>.
+          Then run <code>npm run infra:up</code>.</p>
+      </section>
+
+      <section id="t-port">
+        <h3>Port is already allocated</h3>
+        <p><strong>You see</strong> one of these while <code>infra:up</code> starts a container:</p>
+        <pre class="output"><code>Bind for 127.0.0.1:55433 failed: port is already allocated
+… listen tcp4 127.0.0.1:55433: bind: address already in use</code></pre>
+        <p><strong>Confirm:</strong> find what holds the port (replace 55433 with the port in your
+          message: 55433, 54567, 56380 or 59201):</p>
+        <pre><code>lsof -nP -iTCP:55433 -sTCP:LISTEN</code></pre>
+        <pre><code>docker ps --filter publish=55433</code></pre>
+        <p>Read the COMMAND column of <code>lsof</code>. A name like <code>postgres</code> or
+          <code>redis-ser</code> is a program installed on your Mac. A Docker process
+          (<code>com.docke</code>, short for Docker Desktop's <code>com.docker.backend</code>, or
+          <code>ssh</code> for Colima) means a container has the port, and <code>docker ps</code>
+          names it. If that container is this project's own, the stack is already running and there is
+          nothing to fix.</p>
+        <p><strong>Fix:</strong> stop the other program (quit it, or <code>kill</code> followed by
+          the PID from <code>lsof</code>), or stop the other container with <code>docker stop</code>
+          followed by its name. Then run <code>npm run infra:up</code> again. Do not change the ports in
+          the compose file: <code>.env</code>, the docs and CI all expect these four.</p>
+      </section>
+
+      <section id="t-137">
+        <h3>OpenSearch exits with code 137</h3>
+        <p><strong>You see:</strong> <code>infra:up</code> fails, OpenSearch is missing from
+          <code>ps</code>, or tests fail with connection errors on port 59201.
+          <code>ps -a</code> shows the cause:</p>
+        <pre><code>docker compose -f infra/compose.yaml ps -a opensearch</code></pre>
+        <pre class="output"><code>… opensearch   …   Exited (137) 2 minutes ago</code></pre>
+        <p><strong>Confirm:</strong> 137 is 128 + 9: the process was killed with signal 9
+          (SIGKILL). On this stack that is the out-of-memory killer (BUILD-GUIDE: "It was OOM-killed —
+          137 means SIGKILL"). These help:</p>
+        <pre><code>docker inspect wallet-opensearch-1 --format 'exit={{.State.ExitCode}} OOMKilled={{.State.OOMKilled}}'</code></pre>
+        <pre><code>docker compose -f infra/compose.yaml logs --tail=50 opensearch</code></pre>
+        <p><code>OOMKilled=true</code> confirms it. If it says <code>false</code>, the exit code
+          still points to memory first.</p>
+        <p><strong>Fix:</strong> BUILD-GUIDE's recovery is to bring the container back and run the
+          tests with fewer parallel workers:</p>
+        <pre><code>docker compose -f infra/compose.yaml up -d --wait
+VITEST_MAX_WORKERS=4 npm run verify</code></pre>
+        <p>Use the environment variable as shown, not <code>npm run verify -- --maxWorkers=4</code>:
+          <code>verify</code> is a chain of five scripts, so the flag would reach only the last one
+          (<code>coverage:audit</code>), which ignores it. <code>vitest.config.ts</code> reads
+          <code>VITEST_MAX_WORKERS</code> and defaults to 8; CI sets 4. For a lasting fix, give
+          Docker's VM more memory (<a href="#memory">Docker Desktop settings</a>, or
+          <code>colima stop</code> then <code>colima start --memory 6</code>), then run
+          <code>npm run infra:up</code> and <code>npm run infra:bootstrap</code>.</p>
+        <p class="src">Source: <code>BUILD-GUIDE.md</code> (section 7), <code>vitest.config.ts</code>, <code>.github/workflows/verify.yml</code></p>
+      </section>
+
+      <section id="t-unhealthy">
+        <h3>A container stays "starting" or turns "unhealthy"</h3>
+        <p><strong>You see:</strong> <code>infra:up</code> waits a long time and then reports that a
+          container is unhealthy, or <code>ps</code> shows <code>(health: starting)</code> for
+          minutes.</p>
+        <p><strong>Confirm:</strong> read that container's log and its last healthcheck results
+          (LocalStack as the example):</p>
+        <pre><code>docker compose -f infra/compose.yaml logs --tail=50 localstack</code></pre>
+        <pre><code>docker inspect wallet-localstack-1 --format '{{json .State.Health}}'</code></pre>
+        <p>The <code>Log</code> part of the second command shows the output of the most recent
+          healthcheck runs.</p>
+        <p><strong>Fix:</strong> the usual causes are covered on this page: not enough memory
+          (<a href="#t-137">exit 137</a>), a full disk (<a href="#t-disk">Disk is full</a>) or a port
+          conflict (<a href="#t-port">port is already allocated</a>). Once the cause is fixed, run
+          <code>npm run infra:up</code> again; it continues from where it stopped. As a last resort,
+          recreate that one container:</p>
+        <pre><code>docker compose -f infra/compose.yaml up -d --wait --force-recreate localstack</code></pre>
+      </section>
+
+      <section id="t-localstack">
+        <h3>LocalStack resources are missing</h3>
+        <p><strong>You see:</strong> errors such as <code>ResourceNotFoundException</code> for a
+          DynamoDB table, "The specified queue does not exist" from SQS, <code>NoSuchBucket</code>
+          from S3, a KMS <code>NotFoundException</code> for the key alias, or
+          <code>/readyz</code> reporting <code>"dynamodb":"failed"</code>. Or, the silent case: the
+          outbox marks events as published, but no consumer ever receives them. LocalStack accepts
+          events sent to a bus that does not exist and reports <code>FailedEntryCount: 0</code>.</p>
+        <p><strong>Cause:</strong> LocalStack restarted since the last bootstrap, so its in-memory
+          resources are gone, or the bootstrap never ran.</p>
+        <p><strong>Confirm:</strong></p>
+        <pre><code>docker compose -f infra/compose.yaml exec localstack awslocal dynamodb list-tables</code></pre>
+        <pre><code>docker compose -f infra/compose.yaml exec localstack awslocal events list-event-buses --query 'EventBuses[].Name' --output text</code></pre>
+        <p>No <code>IdempotencyKeys</code> table or no <code>wallet-events</code> bus means the
+          bootstrap is needed.</p>
+        <p><strong>Fix:</strong></p>
+        <pre><code>npm run infra:bootstrap</code></pre>
+        <p>If the bootstrap fails with <code>connect ECONNREFUSED 127.0.0.1:54567</code>, LocalStack
+          is not running: run <code>npm run infra:up</code> first. If it fails with <code>existing
+          table "IdempotencyKeys" does not match the §3.3 shape</code>, a table with an old shape is
+          left over. Restart LocalStack to clear its memory, then bootstrap again:</p>
+        <pre><code>docker compose -f infra/compose.yaml restart localstack
+npm run infra:up
+npm run infra:bootstrap</code></pre>
+        <p class="src">Source: <code>infra/bootstrap.ts</code>, <code>BUILD-GUIDE.md</code> (section 2, step 4), <code>packages/observability/src/readiness.ts</code></p>
+      </section>
+
+      <section id="t-clock">
+        <h3>Time-based tests fail for no clear reason</h3>
+        <p><strong>You see</strong> (BUILD-GUIDE): history search returns nothing, or expiry rules do
+          not trigger, with no error message.</p>
+        <p><strong>Cause:</strong> the Docker VM's clock has drifted ahead of the Mac's. Production
+          code compares the Mac's time (<code>Date.now()</code>) with timestamps written by the
+          database, so more than 1 second of difference breaks those comparisons silently: no
+          errors, just wrong answers.</p>
+        <p><strong>Confirm:</strong> BUILD-GUIDE's check prints the drift in milliseconds:</p>
+        <pre><code>h1=$(python3 -c "import time; print(time.time())")
+v=$(docker exec wallet-postgres-1 psql -U wallet -d wallet -tAc "SELECT extract(epoch from clock_timestamp())")
+python3 -c "print('drift ms:', round(($v - $h1)*1000))"</code></pre>
+        <pre class="output"><code>drift ms: 3</code></pre>
+        <p>A few milliseconds is normal. BUILD-GUIDE treats more than a few hundred as a
+          problem.</p>
+        <p><strong>Fix:</strong> BUILD-GUIDE's rule is to correct the VM's system clock
+          <em>and</em> its hardware clock (the RTC) together. On Colima a restore loop re-applies the
+          RTC, so correcting the system time alone wears off within a minute. The simplest thing to
+          try is restarting Docker's VM: quit Docker Desktop from the whale menu and open it again,
+          or run <code>colima restart</code>. Then run <code>npm run infra:up</code> and
+          <code>npm run infra:bootstrap</code>, and measure again to confirm the drift is gone.</p>
+        <p class="src">Source: <code>BUILD-GUIDE.md</code> (section 7)</p>
+      </section>
+
+      <section id="t-fifo">
+        <h3>A queue-ordering test fails once, then passes</h3>
+        <p><strong>Cause</strong> (BUILD-GUIDE): LocalStack reorders FIFO queue messages under heavy
+          parallel load.</p>
+        <p><strong>Fix:</strong> re-run the failing test file on its own before assuming a
+          regression. For example, for the hot-accounts queue test:</p>
+        <pre><code>npx vitest run --project integration packages/hot-accounts/test/queue.int.test.ts</code></pre>
+        <p>If it passes alone, it was the load. Running the full suite with fewer workers
+          (<code>VITEST_MAX_WORKERS=4 npm run verify</code>) also reduces the load; CI uses 4 for
+          this reason. <a href="testing.html">Testing</a> covers test
+          failures in more depth.</p>
+        <p class="src">Source: <code>BUILD-GUIDE.md</code> (section 7), <code>.github/workflows/verify.yml</code></p>
+      </section>
+
+      <section id="t-disk">
+        <h3>Disk is full</h3>
+        <p><strong>You see:</strong> <code>no space left on device</code> in a command's output or a
+          container's log; Postgres errors such as "could not extend file"; or OpenSearch refusing
+          writes after passing its disk "flood-stage" limit.</p>
+        <p><strong>Confirm:</strong> the VM's disk, not your Mac's, is the one that fills up:</p>
+        <pre><code>docker compose -f infra/compose.yaml exec postgres df -h /</code></pre>
+        <pre><code>docker system df</code></pre>
+        <p>A <code>Use%</code> close to 100% confirms it.</p>
+        <p><strong>Fix:</strong> free space with the safe commands in
+          <a href="#disk-cleanup">Disk space and safe cleanup</a> (start with <code>docker image
+          prune</code>, <code>docker builder prune</code> and <code>docker volume prune</code>). If that
+          is not enough, raise the VM's disk size: in Docker Desktop, <strong>Settings → VM resources
+          → Advanced → Disk usage limit</strong>; with Colima, <code>colima stop</code> then
+          <code>colima start --disk 150</code> (a Colima disk can grow but not shrink). OpenSearch
+          holds nothing you need to keep, so if it stays read-only, replace it:</p>
+        <pre><code>docker compose -f infra/compose.yaml up -d --wait --force-recreate opensearch</code></pre>
+      </section>
+
+      <section id="t-pull">
+        <h3>Images do not download</h3>
+        <p><strong>You see:</strong> <code>toomanyrequests</code> or a message about a pull rate
+          limit while <code>infra:up</code> pulls images. Docker Hub limits downloads for anonymous
+          users.</p>
+        <p><strong>Fix:</strong> create a free Docker account, sign in, and try again:</p>
+        <pre><code>docker login</code></pre>
+        <p>For other download errors, pull one image by hand to see the full message, for
+          example:</p>
+        <pre><code>docker pull postgres:16-alpine</code></pre>
+      </section>
+    </section>
+  </main>
+</div>
+
+<footer class="site">Digital Wallet guide · generated from the code on <code>main</code> · <a href="index.html">Back to the start</a></footer>
+<script src="assets/guide.js"></script>
+</body>
+</html>
