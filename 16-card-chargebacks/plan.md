@@ -1,0 +1,280 @@
+# 16 — Implementation plan (reconciled against shipped 01–14 and 15's plan)
+
+The build starts only after split 15 merges (spec header). Stage 0 below re-checks every decision that
+names 15's code against what 15 actually shipped. Each §11 open question is answered by a decision:
+Q1 by D11, Q2 by D8, Q3 by D14, Q4 by D15.
+
+## 1. Deltas / decisions
+
+**D1 — three migrations, 14's shape.**
+- `0032_card_chargebacks_enums` adds `dispute_source 'cardholder'` and `transaction_type`
+  `'card_chargeback'` and `'card_representment'`. Postgres refuses to use an enum value in the
+  transaction that added it, so these come first.
+- `0033_card_chargebacks` runs D2's guard first, then makes these changes:
+  - drops 14's unnamed inline `kind` CHECK on `card_transactions` (Postgres names it
+    `card_transactions_kind_check`) and adds `ict_kind` with the two new kinds;
+  - drops 11's inline `recon_records_record_type_check` and adds `recon_record_type` with
+    `'representment'` (D14);
+  - adds `disputes_cardholder_shape`.
+  All three are added `NOT VALID`. It also creates the following:
+  - `card_chargebacks` (spec §3.2), with `GRANT … TO app_rw` exactly as 0026. `wallet_recon` gets no
+    grant, because 15 reads movements, never chargebacks.
+  - the two `disputes` indexes of spec §3.3;
+  - D13's two marker columns.
+- `0034_card_chargebacks_validate` runs the three `VALIDATE`s outside 0033's lock: 14's D1 reasoning,
+  over `card_transactions` and `recon_records`.
+
+The upgrade test pins both generated constraint names, so a Postgres naming change fails a test, not
+a deploy.
+
+**D2 — 0033 refuses a database 10 has already corrupted.** It opens with a `DO` block that raises if
+any `reversal_requests` row with `status = 'executed'` has an `original_ref_id` matching a
+`card_transactions.ref_id`. The runner wraps the file in one transaction, so a refusal leaves the
+schema at 0031. The upgrade test inserts such a row over a live 0031 database (through 13's
+`asReplicaSession`, so the FK triggers stay out of the way), then asserts that migrate fails and that
+no 0033 object exists.
+
+**D3 — one ID prefix.** `icb` (issuer chargeback) joins 01's `ID_PREFIXES`, in a single comment line.
+- Chargeback and representment movements reuse 14's `ict`, and their headers and refs reuse 02's
+  `txn` and `ref`.
+- The list is append-only: whichever of 15 and 16 merges second rebases onto the other's line.
+
+**D4 — package boundaries: `@app/cards` → `@app/support-ops`, never the reverse.**
+- **`@app/cards`:** the chargeback module lives here (`src/chargebacks.ts`, `src/chargeback-routes.ts`),
+  next to the processor and the postings it reuses. `@app/cards` gains `@app/support-ops` as a
+  dependency. From 10 it uses `transitionDispute` (already `tx`-scoped, disputes.ts:361), `writeAudit`,
+  `SupportActor`, and three new exports: `lockDispute` (already exported from its file, not from the
+  index), `requireAgent` (routes.ts:33) and the evidence helpers `evidenceForFiling(tx, disputeId)` and
+  `markEvidenceSubmitted(tx, disputeId)`. 10 keeps ownership of its tables.
+- **`@app/support-ops`:** reads `card_transactions` and `card_chargebacks` by SQL for intake (D6), the
+  reversal guard (D7) and the dispute view. That is a schema dependency, the same one 15 takes on 14.
+  It never imports `@app/cards`.
+- **`@app/reconciliation`:** never imports `@app/cards` (D14).
+- **`services/support`:** gains `@app/cards` and mounts `chargebackRoutes(deps)` beside
+  `supportRoutes()`. A service may import both packages, and no package cycle forms.
+
+**D5 — 10's state machine learns the source.**
+- `DisputeSource` gains `'cardholder'`. `TRANSITIONS` (transitions.ts:20-33, already keyed on source)
+  gains spec §6.2's rows, and nothing else changes in `transitionAllowed`.
+- `transitionDispute` gains an optional `resolution` input, which only the `cardholder` rows use. Each
+  row names exactly which resolution it may set, and the function asserts it.
+- There is no agent row into `evidence_submitted` for this source. 10's generic transition route
+  therefore answers `409 illegal_transition` without any special case.
+
+**D6 — intake: the caller must own the card movement, not the wallet leg.** For a `ref_id` that
+belongs to a card movement, `openCustomerDispute` checks `card_transactions.user_id = caller` instead of
+10's wallet-leg check (disputes.ts:129-136). A capture that suspense fronted entirely has no wallet leg,
+because 14's `splitClearing` sends everything to suspense when the wallet is not active. 10's check
+would refuse a real cardholder there. The dispute fields are set as follows:
+- `subject_account_id` = the card's wallet account;
+- `subject_txn_id` = the capture's header;
+- `amount_cents` = the capture's amount;
+- `reason_code` = the customer's reason, from 10's `DISPUTE_REASON_CODES`.
+
+The agent picks the network-facing `ChargebackReason` at request time; the dispute and the chargeback
+deliberately keep separate reasons. Refunds, chargebacks and representments answer
+`409 card_movement_not_disputable`. A non-card `ref_id` takes 10's path, byte-for-byte unchanged.
+
+**D7 — the reversal guard sits at both of 10's entry points.** The spec says `planReversal`, but there
+is no such function. `planLegs` is pure and has no `ref_id` to look up. The guard therefore goes in
+`requestReversal` (reversals.ts:157), the agent's door, and in `executeReversal` (reversals.ts:349), the
+backstop. The backstop also covers the system path that `ingestChargeback` takes, so spec §9.1 #6 holds
+by construction rather than by caller discipline. Both answer `409 original_not_reversible` with
+`details: { use: 'card_chargeback' }`.
+
+**D8 — approvals use their own table, with 10's rules copied (answers §11 Q2).** `card_chargebacks`
+copies `rvr_no_self_approval` and `rvr_four_eyes` as `icb_no_self_approval` and `icb_four_eyes`.
+- **Threshold:** `support.fourEyesThresholdCents` (50,000). `requires_approval` is fixed at insert.
+- **Expiry:** a pending request lapses 24 hours after it is created, 10's reversal TTL.
+- **What does not trigger four-eyes:** 10's other trigger, a suspense shortfall (plan.ts:155), does
+  not apply. A chargeback's suspense credit cancels a receivable; it never opens one.
+- **Why not reuse `reversal_requests`:** 10's `executeReversal` posts in the same transaction that
+  approves, and it cannot call a processor between approval and posting. D7 would refuse it anyway.
+
+**D9 — filing, the re-drive, and where the tick runs.**
+- `file()` calls the processor outside any transaction (spec §6.3).
+- `services/support`'s existing tick (main.ts:27), which already runs 10's sweepers, gains
+  `sweepChargebacks(now, { processor })`.
+- The service builds its processor once with 14's `cardProcessorFromConfig()`, so the request, the
+  approval and the re-drive share one instance.
+- The re-drive picks up `approved` rows older than one minute. Approvals and re-drives meet at tx2's
+  chargeback lock (failure mode 7).
+
+**D10 — the processor files, and its answer is scanned before it is stored.**
+- **Interface:** `CardIssuingProcessor` gains `fileChargeback` (spec §4) on both of 14's
+  implementations.
+- **`Log` processor:** always accepts. It derives `networkCaseId` and `networkTxnId` deterministically
+  from the chargeback id with 14 V8's keyed HMAC, in base32 with no digit runs. That makes it
+  idempotent without state, and its ids are PAN-safe.
+- **`Simulated` processor:** scriptable as `accept`, `decline`, `unavailable` and
+  `accept_then_timeout`, in the pattern of 14's `ProvisionScript`. It keeps a map from chargeback id to
+  answer, so a re-drive after `accept_then_timeout` gets the same acceptance, and failure mode 6 can be
+  tested.
+- **Network driver:** gains `representChargeback(...)`.
+- **The scan:** this answer, unlike the webhook, never passes 14's raw-body Luhn scan. `file()`
+  therefore runs 14 V8's `findPanPath` over it before tx2. On a hit, it logs the path (never the
+  value), writes nothing, and leaves the row `approved`. A processor that returns PAN-shaped ids has an
+  integration defect, and every re-drive logs it again.
+
+**D11 — the chargeback is credited when it is filed, as a new network movement (answers §11 Q1).**
+- **Legs:** `postChargebackCredit(tx, capture, A)` posts spec §6.4's legs under a fresh ref with
+  header `card_chargeback`.
+- **Wallet status:** a frozen wallet accepts the credit, because 10's freeze blocks debits only. A
+  closed wallet's share goes to suspense, through the wallet-status branch of 14's `handleRefund`
+  (network.ts:1004-1010), which is extracted into a shared helper rather than copied. The resulting
+  `card_transactions` row satisfies `ict_split_sums` either way.
+- **No `reversesRefId`.** The chargeback is a network movement that 15 settles, not a reversal of the
+  capture's posting group. 02's cap on reversals sums against the original group, so the later
+  representment debit would trip it. The chargeback has its own caps instead: `A ≤ capture`, checked
+  under the capture lock, and the unique `capture_txn_id`.
+- **Representment:** reuses 14's clearing debit. Stage A first extracts the body of `postCardPurchase`
+  (network.ts:903) into `postNetworkDebit(tx, card, { amountCents, networkTxnId, headerType, kind,
+  merchantName, merchantMcc, authorizationId })`, with 14's suites green before any new caller exists.
+- **Merchant fields:** chargeback and representment rows copy `merchant_name` and `merchant_mcc` from
+  the capture, because both columns are `NOT NULL` in 0026.
+
+**D12 — the representment message.**
+- `parseNetworkMessage` gains `chargeback.representment`, and `handleRepresentment` implements spec
+  §6.5's table.
+- **Lock order:** it claims the event first (14's `claimEvent`), then locks the dispute, then the
+  chargeback, then the capture. No other path in this split touches `card_network_events`, so the claim
+  cannot form a cycle with the sweeper or the filing path.
+- **"Filing in progress":** the `503 chargeback_filing_in_progress` case is detected by
+  `disputedNetworkTxnId`, as an `approved` chargeback on that capture.
+
+**D13 — deadlines, with notices that fire once.**
+- `sweepDisputeDeadlines` gains the `cardholder` branch on the new partial index: a warning at
+  `respond_by_at − 7 days` (spec §6.2), `window_missed`, and the representment-window transition.
+- 10's own warning has no marker and re-fires on every tick (§3). 0033 therefore adds
+  `disputes.deadline_warned_at` and `disputes.window_missed_at`. Each notice is sent by an
+  `UPDATE … WHERE <marker> IS NULL RETURNING`, in the transaction that enqueues its event.
+- The expiry transition locks the dispute and then the chargeback, and re-asserts `filed`. A
+  representment racing the sweeper therefore produces exactly one outcome.
+
+**D14 — 15's seam: typed lines, settle-only (answers §11 Q3).** 15 stays the only reader of the
+report, and `@app/reconciliation` posts the settle legs itself, with no call into `@app/cards`.
+- **Line classification:** 15 marks purchases and refunds as `record_type = 'settlement'` and tells
+  them apart by direction alone. That cannot separate a chargeback from a refund, which are both
+  inbound. The line kind becomes `(record_type, direction)`:
+  - `settlement` + outbound = purchase;
+  - `settlement` + inbound = refund;
+  - `chargeback` + inbound = chargeback (11's CHECK already admits it);
+  - `representment` + outbound = representment (0033 widens the CHECK).
+- **Matching:** exact, on `network_txn_id` plus kind, as in 15's D5. A kind mismatch is 15's
+  `unmatched_in_file`.
+- **Settling:** chargebacks settle with 15's refund settle, and representments with its purchase
+  settle (spec §6.6).
+- **Trailer field order:** `T,business_date,line_count,purchase_total,refund_total,chargeback_total,
+  representment_total,net_interchange,declared_net`. A 7-field trailer is rejected.
+- **Where the change lives:** 15 merges first, so 16 changes 15's parser, renderer (15 D8,
+  `packages/cards/src/settlement-report.ts`) and their unit tests together. The field order is sent to
+  15's owner for agreement before Stage C.
+
+**D15 — config (answers §11 Q4).** Two knobs join the `cardIssuing` block (14 D6):
+- `CARD_CHARGEBACK_FILING_DAYS`: default 120, minimum 1.
+- `CARD_REPRESENTMENT_WINDOW_DAYS`: default 30, minimum 1.
+
+`buildConfig` throws a `ConfigError` naming both variables when `SUPPORT_DISPUTE_FILING_WINDOW_DAYS`
+(60) is greater than the filing window. Tests that build config from a literal env pick up the
+defaults, so none of them changes.
+
+**D16 — the filing POSTs are idempotent.** 10's support routes do not use 01's `idempotent()`, but the
+spec requires an `Idempotency-Key` on the chargeback request and on its approval, so both mount it, as
+14's card routes do.
+- **Without it:** a client retry of a request that has already filed would get
+  `409 already_charged_back` instead of its own `201`.
+- **Reject:** the route takes no key. A repeat answers `409 request_not_pending`.
+
+**D17 — degraded mode is checked in the application.** `/support/*` is classed `correction`, which is
+never blocked at the edge (mode.ts:190-192). Spec §6.8's refusals are therefore code:
+- `requestChargeback` reads the mode before tx1, the same check 14's webhook makes for clearings
+  (14 spec §6.6);
+- `file()` reads it before calling the processor;
+- 13's database guard (0021) is the backstop for both;
+- representments use 14's existing read-only branch in `receiveNetworkMessage`;
+- deadline transitions write no ledger legs, so they run in every mode.
+
+**D18 — 09 and notifications.**
+- **History:** `card_chargeback` maps to an in-row and `card_representment` to an out-row, through
+  `TYPE_MAP` (history `project.ts`), `types.ts`, `routes.ts` `TYPES`, and 02's `TransactionType`.
+  Each row is for the wallet's own leg only (14's rule), so no enrichment changes.
+- **Indexing and notifying:** `INDEXED_TYPES` and `NOTIFIED_TYPES` gain
+  `card.issuer_chargeback.filed` and `card.issuer_chargeback.represented`.
+- **Notification kinds:** `card_chargeback_credited` and `card_chargeback_represented` join
+  `types.ts`, `routing.ts` and `recipients.ts`. `data` carries ids and cents only (14's rule).
+- **Dispute lifecycle:** 10's existing `dispute_opened` and `dispute_resolved` already cover it.
+
+**D19 — 13.**
+- **Coverage:** `KNOWN_SPLITS` gains `'16-card-chargebacks'`; no migration is needed, since 0028
+  checks only the shape. The coverage map claims F15 (`16-card-chargebacks`, sole) with named tests,
+  and the X3 entry is narrowed.
+- **Route tests:** the route-enumeration test registers `chargebackRoutes`. The `panGuard()` assertion
+  names the two body-taking routes, request and reject.
+- **Allow-list:** the by-construction ledger-write allow-list is unchanged, because `@app/cards` and
+  `@app/support-ops` are both already on it.
+- **No new alarm.** 13 has no consumer for 14's `card.shortfall.recorded` either. The money that
+  `unapplied`, a shortfall or a late representment parks in suspense shows in 13's existing
+  suspense-balance alarm (`SUSPENSE_ALARM_CENTS`). Spec §7's "13 (operations)" is read that way, and
+  the DoD audit will not claim an alarm.
+
+**D20 — 04's no-PAN walk.**
+- **`card_chargebacks` columns:**
+  - `id`: a prefix CHECK `^icb_[0-9a-hjkmnp-tv-z]{16}$`;
+  - the FK id columns inherit their target's guard (the walk's `is_fk` rule);
+  - `reason` and `status`: enum-style CHECKs;
+  - `decline_reason`: a code-shape CHECK `^[a-z0-9_]{1,64}$`;
+  - `rejected_reason`, agent text: a `contains_pan_like` CHECK, plus `panGuard()` on the reject route.
+- **`network_case_id`:** joins `pan-allowlist.ts`, guarded by D10's scan plus the Luhn live sweep.
+- **Existing allow-list entries:** the entry for `card_transactions.network_txn_id`, and 10's for
+  `disputes.network_case_id`, are amended to name D10's scan as a second source.
+
+**D21 — scope documents, after 15 merges.** `requirements.md` gains F15 (v2) and narrows X3, and the
+manifest lists split 16, its edges (10, 14, 15) and its place in the order. Both are Stage D work, so
+the two splits never edit them at the same time (spec header).
+
+**D22 — latency.** No new latency assertion. Filing is an agent action, the representment is 14's
+clearing path, and neither is on N3's money-movement path.
+
+## 2. Build order
+
+**Stage 0 — rebase on 15.** Pull 15's merge. Check that D14's names still exist in 15's shipped code:
+`classifyIssuingLine`, `applyIssuingRecords`, the trailer parser and `settlement-report.ts`. Record any
+drift as a V-entry before writing code.
+
+**Stage A — schema and seams.**
+- 0032–0034 and the upgrade test (D1, D2).
+- `icb` (D3), config (D15), and the two transaction types in 02 and 09.
+- The `postNetworkDebit` and refund-credit extractions (D11), with 14's suites green and unchanged.
+- 10's seams: exports (D4), transitions and resolution (D5), intake (D6), the reversal guard (D7) and
+  the markers (D13).
+- `chargeback-intake.int.test.ts`.
+
+**Stage B — the chargeback module.**
+- The processor and the driver (D10); request, approve, reject, `file` and the sweep (D8, D9, D11).
+- The routes with `idempotent()` (D16), the `services/support` wiring and its tick, the representment
+  message (D12) and degraded mode (D17).
+- Suites: filing, concurrency, representment and deadlines.
+
+**Stage C — settlement.** 15's seam (D14), `card-settlement-chargebacks.int.test.ts`, then
+`chargeback.property.int.test.ts` over every spec §9.1 invariant.
+
+**Stage D — integration and close.**
+- 09, 13 and 04 (D18–D20), and the read-side suite.
+- The scope documents (D21), the DoD audit, and a full `npm run verify`.
+- Ship per CLAUDE.md.
+
+## 3. Findings outside this split
+
+- **10's deadline warning repeats.** `sweepDisputeDeadlines` re-enqueues `dispute.deadline_approaching`
+  for every `network` dispute inside its 72-hour window on every tick (disputes.ts:593-612: no marker,
+  no dedupe). D13's marker fixes this for `cardholder` disputes only. Applying it to `network`
+  disputes is a one-line follow-up that changes 10's suites, so it is left out of this split.
+- **A suspense-fronted card purchase cannot be disputed today.** 10's `openCustomerDispute` requires a
+  wallet leg (disputes.ts:129-136). D6 fixes this for card movements.
+- **The defect spec §1 describes.** 10's reversal path accepts card purchases today and hides the
+  loss inside `card_settlement`. D7 closes it, and D2 refuses to migrate over any damage it has
+  already done.
+
+## 4. Deviations found while building
+
+None yet. The build has not started; it waits for 15.
